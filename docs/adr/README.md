@@ -156,6 +156,14 @@ How security scans decide which findings report the same bug.
 | --- | --- | --- |
 | [0072](0072-security-finding-sink-identity.md) | Keep security findings with different sinks separate | Accepted |
 
+### Project knowledge
+
+Long-form knowledge that agents and people share.
+
+| # | Decision | Status |
+| --- | --- | --- |
+| [0083](0083-wiki.md) | A wiki that agents and people share, behind a pluggable backend | Proposed |
+
 ### Code comments
 
 Why the code carries no comments, and the decisions recovered from the comments it used to
