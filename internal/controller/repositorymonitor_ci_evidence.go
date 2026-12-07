@@ -49,6 +49,7 @@ const (
 	repositoryMonitorCIEvidenceJobLogBytes           = 2048
 	repositoryMonitorCIEvidenceJobLogLines           = 40
 	repositoryMonitorCIEvidenceJobLogRawReadLimit    = 256 << 10
+	repositoryMonitorCIEvidenceJobLogSanitizeWindow  = 32 << 10
 	repositoryMonitorCIEvidenceAnnotationPages       = 2
 	repositoryMonitorCIEvidenceAnnotationsPerPage    = 50
 	repositoryMonitorCIEvidenceMaxAnnotations        = 10
@@ -491,10 +492,89 @@ func (r *RepositoryMonitorReconciler) fetchRepositoryMonitorActionsJobLog(ctx co
 }
 
 func repositoryMonitorEvidenceTailText(value string, maxBytes, maxLines int) (string, bool) {
-	value = stripActionsLogTimestamps(value)
-	lines, sanitizeCut := repositoryMonitorEvidenceSanitizedLines(value, len(value)+1)
+	lines, sanitizeCut := repositoryMonitorEvidenceSanitizedTailLines(stripActionsLogTimestamps(value), repositoryMonitorCIEvidenceJobLogSanitizeWindow)
 	text, bounded := repositoryMonitorEvidenceBoundTail(lines, maxBytes, maxLines)
 	return text, sanitizeCut || bounded
+}
+
+func repositoryMonitorEvidenceSanitizedTailLines(value string, window int) ([]string, bool) {
+	value = repositoryMonitorEvidenceNormalize(value)
+	state := newRepositoryMonitorEvidenceLineState()
+	if len(value) <= window {
+		return repositoryMonitorEvidenceSanitizeNormalized(value, state)
+	}
+	original := strings.Split(repositoryMonitorEvidenceStripRunes(value), "\n")
+	start, offset := repositoryMonitorEvidenceSafeTailStart(value, original, len(value)-window)
+	if start < 0 {
+		return []string{repositoryMonitorEvidenceRedactedLine}, true
+	}
+	for _, line := range original[:start] {
+		state.pem.advance(line)
+		state.multiline.withhold(line)
+	}
+	state.spent = repositoryMonitorEvidenceJoinCheckBound(original[:start])
+	lines, _ := repositoryMonitorEvidenceSanitizeNormalized(value[offset:], state)
+	return lines, true
+}
+
+func repositoryMonitorEvidenceSafeTailStart(value string, original []string, from int) (int, int) {
+	offset, quiet, lastText := 0, 0, -1
+	start, startOffset := -1, 0
+	for i, line := range original {
+		if offset >= 2*from-len(value) && i > 0 && quiet >= min(repositoryMonitorReviewContextSecretWindowLines-1, i) &&
+			(lastText < 0 || repositoryMonitorEvidenceClosesLine(original[lastText])) {
+			if offset >= from {
+				return i, offset
+			}
+			start, startOffset = i, offset
+		}
+		quiet++
+		if repositoryMonitorEvidenceMayOpenWindow(line) {
+			quiet = 0
+		}
+		if strings.TrimFunc(line, unicode.IsSpace) != "" {
+			lastText = i
+		}
+		next := strings.IndexByte(value[offset:], '\n')
+		if next < 0 {
+			break
+		}
+		offset += next + 1
+	}
+	return start, startOffset
+}
+
+func repositoryMonitorEvidenceMayOpenWindow(line string) bool {
+	if line != "" && (line[0] == '+' || line[0] == '-' || line[0] == ' ') {
+		line = line[1:]
+	}
+	return repositoryMonitorReviewContextLineMayContinue(strings.ReplaceAll(line, "\t", ""))
+}
+
+func repositoryMonitorEvidenceClosesLine(line string) bool {
+	trimmed := strings.TrimRightFunc(line, unicode.IsSpace)
+	r, _ := utf8.DecodeLastRuneInString(trimmed)
+	return r >= utf8.RuneSelf || !repositoryMonitorEvidenceTokenEdge(string(r), false) && !strings.ContainsRune(`["'\`+"`", r)
+}
+
+func repositoryMonitorEvidenceJoinCheckBound(original []string) int {
+	words, escaped := repositoryMonitorEvidenceLineWords(original)
+	chainEnd := repositoryMonitorEvidenceChainEnds(words, escaped)
+	spent := 0
+	for i := range original {
+		if chainEnd[i] == i {
+			continue
+		}
+		continued := 0
+		for j := i + 1; j <= chainEnd[i] && continued < repositoryMonitorEvidenceSecretJoinBytes; j++ {
+			continued += len(words[j][0])
+		}
+		spent += len(words[i][len(words[i])-1]) + continued
+		if spent > repositoryMonitorEvidenceSecretCheckBudget {
+			break
+		}
+	}
+	return spent
 }
 
 func stripActionsLogTimestamps(value string) string {
@@ -678,23 +758,41 @@ func repositoryMonitorEvidenceGitHubCheckURL(raw, owner, repo string) string {
 
 var repositoryMonitorANSIEscapePattern = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[PX^_][^\x1b]*(?:\x1b\\)?|[ -/]*[0-~])`)
 
+type repositoryMonitorEvidenceLineState struct {
+	pem       repositoryMonitorEvidencePEMState
+	multiline *repositoryMonitorEvidenceMultilineTracker
+	spent     int
+}
+
+func newRepositoryMonitorEvidenceLineState() repositoryMonitorEvidenceLineState {
+	return repositoryMonitorEvidenceLineState{multiline: newRepositoryMonitorEvidenceMultilineTracker()}
+}
+
 func repositoryMonitorEvidenceSanitizedLines(value string, rawLimit int) ([]string, bool) {
 	cut := false
 	if len(value) > rawLimit {
 		value = repositoryMonitorEvidenceCutRaw(value, rawLimit)
 		cut = true
 	}
+	lines, withheld := repositoryMonitorEvidenceSanitizeNormalized(repositoryMonitorEvidenceNormalize(value), newRepositoryMonitorEvidenceLineState())
+	return lines, cut || withheld
+}
+
+func repositoryMonitorEvidenceNormalize(value string) string {
 	value = strings.ToValidUTF8(value, "")
 	value = repositoryMonitorANSIEscapePattern.ReplaceAllString(value, "")
 	value = strings.ReplaceAll(value, "\r\n", "\n")
-	value = strings.ReplaceAll(value, "\r", "\n")
+	return strings.ReplaceAll(value, "\r", "\n")
+}
+
+func repositoryMonitorEvidenceSanitizeNormalized(value string, state repositoryMonitorEvidenceLineState) ([]string, bool) {
 	original := strings.Split(repositoryMonitorEvidenceStripRunes(value), "\n")
 	lines := strings.Split(repositoryMonitorReviewContextSanitize(value), "\n")
 	if len(lines) != len(original) {
 		return []string{repositoryMonitorEvidenceRedactedLine}, true
 	}
-	repositoryMonitorEvidenceWithholdJoinedSecrets(original, lines)
-	return lines, cut
+	repositoryMonitorEvidenceWithholdJoinedSecrets(original, lines, state)
+	return lines, false
 }
 
 func repositoryMonitorEvidenceStripRunes(value string) string {
@@ -720,29 +818,16 @@ func repositoryMonitorEvidenceCutRaw(value string, limit int) string {
 	return ""
 }
 
-func repositoryMonitorEvidenceWithholdJoinedSecrets(original, lines []string) {
+func repositoryMonitorEvidenceWithholdJoinedSecrets(original, lines []string, state repositoryMonitorEvidenceLineState) {
 	for i, line := range lines {
 		if repositoryMonitorEvidenceSecretShaped(line) {
 			lines[i] = repositoryMonitorEvidenceRedactedLine
 		}
 	}
-	repositoryMonitorEvidenceWithholdPEMBlocks(original, lines)
-	repositoryMonitorEvidenceWithholdMultilineValues(original, lines)
+	repositoryMonitorEvidenceWithholdPEMBlocks(original, lines, &state.pem)
+	repositoryMonitorEvidenceWithholdMultilineValues(original, lines, state.multiline)
 	words, escaped := repositoryMonitorEvidenceLineWords(original)
-	chainEnd := make([]int, len(original))
-	for i := len(original) - 1; i >= 0; i-- {
-		chainEnd[i] = i
-		if i+1 == len(original) || len(words[i]) == 0 || len(words[i+1]) == 0 {
-			continue
-		}
-		if !escaped[i] && (!repositoryMonitorEvidenceTokenEdge(words[i][len(words[i])-1], false) || !repositoryMonitorEvidenceTokenEdge(words[i+1][0], true)) {
-			continue
-		}
-		chainEnd[i] = i + 1
-		if len(words[i+1]) == 1 {
-			chainEnd[i] = chainEnd[i+1]
-		}
-	}
+	chainEnd := repositoryMonitorEvidenceChainEnds(words, escaped)
 	nextKept := make([]int, len(lines)+1)
 	nextKept[len(lines)] = len(lines)
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -751,7 +836,7 @@ func repositoryMonitorEvidenceWithholdJoinedSecrets(original, lines []string) {
 			nextKept[i] = nextKept[i+1]
 		}
 	}
-	spent, withheldThrough := 0, -1
+	spent, withheldThrough := state.spent, -1
 	for i := range original {
 		if chainEnd[i] == i || nextKept[i] > chainEnd[i] || withheldThrough >= chainEnd[i] {
 			continue
@@ -776,6 +861,24 @@ func repositoryMonitorEvidenceWithholdJoinedSecrets(original, lines []string) {
 	}
 }
 
+func repositoryMonitorEvidenceChainEnds(words [][]string, escaped []bool) []int {
+	chainEnd := make([]int, len(words))
+	for i := len(words) - 1; i >= 0; i-- {
+		chainEnd[i] = i
+		if i+1 == len(words) || len(words[i]) == 0 || len(words[i+1]) == 0 {
+			continue
+		}
+		if !escaped[i] && (!repositoryMonitorEvidenceTokenEdge(words[i][len(words[i])-1], false) || !repositoryMonitorEvidenceTokenEdge(words[i+1][0], true)) {
+			continue
+		}
+		chainEnd[i] = i + 1
+		if len(words[i+1]) == 1 {
+			chainEnd[i] = chainEnd[i+1]
+		}
+	}
+	return chainEnd
+}
+
 func repositoryMonitorEvidenceContinuesSecret(last, line, continued string) bool {
 	if repositoryMonitorEvidenceSecretShaped(last + continued) {
 		return true
@@ -792,33 +895,43 @@ const (
 	repositoryMonitorEvidencePEMEnd   = "-----" + "end "
 )
 
-func repositoryMonitorEvidenceWithholdPEMBlocks(original, lines []string) {
-	inBlock, begun := false, false
-	for i, line := range original {
-		lower := strings.ToLower(line)
-		withhold := inBlock
-		for pos := 0; ; {
-			if inBlock {
-				k := strings.Index(lower[pos:], repositoryMonitorEvidencePEMEnd)
-				if k < 0 {
-					break
-				}
-				inBlock, pos = false, pos+k+len(repositoryMonitorEvidencePEMEnd)
-				continue
-			}
-			begin := strings.Index(lower[pos:], repositoryMonitorEvidencePEMBegin)
-			if !begun {
-				if end := strings.Index(lower[pos:], repositoryMonitorEvidencePEMEnd); end >= 0 && (begin < 0 || end < begin) {
-					for k := range i {
-						lines[k] = repositoryMonitorEvidenceRedactedLine
-					}
-					withhold, begun = true, true
-				}
-			}
-			if begin < 0 {
+type repositoryMonitorEvidencePEMState struct {
+	inBlock, begun bool
+}
+
+func (s *repositoryMonitorEvidencePEMState) advance(line string) (withhold, endFirst bool) {
+	lower := strings.ToLower(line)
+	withhold = s.inBlock
+	for pos := 0; ; {
+		if s.inBlock {
+			k := strings.Index(lower[pos:], repositoryMonitorEvidencePEMEnd)
+			if k < 0 {
 				break
 			}
-			inBlock, begun, withhold, pos = true, true, true, pos+begin+len(repositoryMonitorEvidencePEMBegin)
+			s.inBlock, pos = false, pos+k+len(repositoryMonitorEvidencePEMEnd)
+			continue
+		}
+		begin := strings.Index(lower[pos:], repositoryMonitorEvidencePEMBegin)
+		if !s.begun {
+			if end := strings.Index(lower[pos:], repositoryMonitorEvidencePEMEnd); end >= 0 && (begin < 0 || end < begin) {
+				withhold, endFirst, s.begun = true, true, true
+			}
+		}
+		if begin < 0 {
+			break
+		}
+		s.inBlock, s.begun, withhold, pos = true, true, true, pos+begin+len(repositoryMonitorEvidencePEMBegin)
+	}
+	return withhold, endFirst
+}
+
+func repositoryMonitorEvidenceWithholdPEMBlocks(original, lines []string, state *repositoryMonitorEvidencePEMState) {
+	for i, line := range original {
+		withhold, endFirst := state.advance(line)
+		if endFirst {
+			for k := range i {
+				lines[k] = repositoryMonitorEvidenceRedactedLine
+			}
 		}
 		if withhold {
 			lines[i] = repositoryMonitorEvidenceRedactedLine
@@ -826,8 +939,7 @@ func repositoryMonitorEvidenceWithholdPEMBlocks(original, lines []string) {
 	}
 }
 
-func repositoryMonitorEvidenceWithholdMultilineValues(original, lines []string) {
-	tracker := newRepositoryMonitorEvidenceMultilineTracker()
+func repositoryMonitorEvidenceWithholdMultilineValues(original, lines []string, tracker *repositoryMonitorEvidenceMultilineTracker) {
 	for i, line := range original {
 		if tracker.withhold(line) || repositoryMonitorEvidenceCredentialLine(line) {
 			lines[i] = repositoryMonitorEvidenceRedactedLine

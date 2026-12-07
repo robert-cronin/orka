@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 )
 
@@ -316,5 +317,82 @@ func BenchmarkSecretLikeLineDigestsCorpus(b *testing.B) {
 		for _, text := range flagged {
 			SecretLikeLineDigests(text)
 		}
+	}
+}
+
+func referenceSpanAround(text string, start, end, runs int) textSpan {
+	lineStart := strings.LastIndexByte(text[:start], '\n') + 1
+	pos := end
+	for r := 0; r < runs && pos < len(text); r++ {
+		for pos < len(text) && isScanSpace(text[pos]) {
+			pos++
+		}
+		for pos < len(text) && !isScanSpace(text[pos]) {
+			pos++
+		}
+	}
+	lineEnd := len(text)
+	if i := strings.IndexByte(text[pos:], '\n'); i >= 0 {
+		lineEnd = pos + i
+	}
+	return textSpan{start: lineStart, end: lineEnd}
+}
+
+func generateSpanAroundText(rng *rand.Rand) string {
+	pieces := []string{"token", "secret", "api_key", "sig=", "eyj", " ", "  ", "\t", "\n", "\n\n", "\r", "\f", "x", "value", "=", ":", strings.Repeat("a", 40), "ü"}
+	var b strings.Builder
+	for range rng.Intn(80) {
+		b.WriteString(pieces[rng.Intn(len(pieces))])
+	}
+	return b.String()
+}
+
+func TestSecretScanSpanAroundMatchesLineScan(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewSource(1559))
+	sets := []*keywordSet{credentialKeywords, signedURLKeywords, jwtKeywords}
+	for range 20000 {
+		text := generateSpanAroundText(rng)
+		scan := newSecretScan(text)
+		for _, set := range sets {
+			positions := scan.keywordPositions(set)
+			for _, runs := range []int{0, 1, secretScanTokenRuns} {
+				for i := 0; i < len(positions); i += 2 {
+					got := scan.spanAround(positions[i], positions[i+1], runs)
+					if want := referenceSpanAround(text, positions[i], positions[i+1], runs); got != want {
+						t.Fatalf("spanAround(%q, %d, %d, %d) = %+v, want %+v", text, positions[i], positions[i+1], runs, got, want)
+					}
+				}
+			}
+		}
+		for range 8 {
+			start := rng.Intn(len(text) + 1)
+			end := start + rng.Intn(len(text)-start+1)
+			runs := rng.Intn(secretScanTokenRuns + 2)
+			if got, want := scan.spanAround(start, end, runs), referenceSpanAround(text, start, end, runs); got != want {
+				t.Fatalf("spanAround(%q, %d, %d, %d) = %+v, want %+v", text, start, end, runs, got, want)
+			}
+		}
+	}
+}
+
+func TestSecretScanWindowsScaleLinearlyOnLongLines(t *testing.T) {
+	t.Parallel()
+	cost := func(n int) time.Duration {
+		text := strings.Repeat("token"+strings.Repeat("x", 251), n) + "\n" + strings.Repeat("token= "+strings.Repeat("y", 57)+" ", n)
+		best := time.Duration(1<<63 - 1)
+		for range 5 {
+			start := time.Now()
+			scan := newSecretScan(text)
+			_ = scan.windows(credentialKeywords, secretScanTokenRuns)
+			_ = scan.windows(signedURLKeywords, secretScanTokenRuns)
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	const n = secretScanMaxKeywordOccurrences / 4
+	small, large := cost(n/4), cost(n)
+	if large > 8*small+20*time.Millisecond {
+		t.Fatalf("windows over %d keyword occurrences took %s and over %d took %s; want linear growth", n, large, n/4, small)
 	}
 }

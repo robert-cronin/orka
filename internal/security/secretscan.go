@@ -16,6 +16,7 @@ type secretScan struct {
 	candidateLines []int
 	candidatesDone bool
 	positions      map[*keywordSet][]int
+	runMarks       []int
 }
 
 type keywordSet struct {
@@ -134,21 +135,54 @@ func (s *secretScan) windows(set *keywordSet, runs int) []textSpan {
 }
 
 func (s *secretScan) spanAround(start, end, runs int) textSpan {
-	lineStart := strings.LastIndexByte(s.text[:start], '\n') + 1
-	pos := end
-	for r := 0; r < runs && pos < len(s.text); r++ {
+	starts := s.lineStartOffsets()
+	lineStart := starts[sort.SearchInts(starts, start+1)-1]
+	pos := s.afterTokenRuns(end, runs)
+	lineEnd := len(s.text)
+	if next := sort.SearchInts(starts, pos+1); next < len(starts) {
+		lineEnd = starts[next] - 1
+	}
+	return textSpan{start: lineStart, end: lineEnd}
+}
+
+func (s *secretScan) afterTokenRuns(from, runs int) int {
+	marks := s.runMarks
+	if n := len(marks); n > 1 && marks[0] <= from && from < marks[n-1] {
+		marks = marks[sort.SearchInts(marks, from+1)-1:]
+		marks[0] = from
+	} else {
+		marks = append(marks[:0], from)
+	}
+	pos := marks[len(marks)-1]
+	for len(marks) <= runs && pos < len(s.text) {
 		for pos < len(s.text) && isScanSpace(s.text[pos]) {
 			pos++
 		}
 		for pos < len(s.text) && !isScanSpace(s.text[pos]) {
 			pos++
 		}
+		marks = append(marks, pos)
 	}
-	lineEnd := len(s.text)
-	if i := strings.IndexByte(s.text[pos:], '\n'); i >= 0 {
-		lineEnd = pos + i
+	if len(marks) > runs+1 {
+		marks = marks[:runs+1]
 	}
-	return textSpan{start: lineStart, end: lineEnd}
+	s.runMarks = marks
+	return marks[len(marks)-1]
+}
+
+func (s *secretScan) lineStartOffsets() []int {
+	if s.lineStarts == nil {
+		s.lineStarts = make([]int, 1, strings.Count(s.text, "\n")+1)
+		for from := 0; ; {
+			i := strings.IndexByte(s.text[from:], '\n')
+			if i < 0 {
+				break
+			}
+			from += i + 1
+			s.lineStarts = append(s.lineStarts, from)
+		}
+	}
+	return s.lineStarts
 }
 
 func isScanSpace(c byte) bool {
@@ -220,17 +254,10 @@ func (s *secretScan) credentialKeyLines() []int {
 		}
 		return s.candidateLines
 	}
-	if s.lineStarts == nil {
-		s.lineStarts = make([]int, 0, len(lines))
-		offset := 0
-		for _, line := range lines {
-			s.lineStarts = append(s.lineStarts, offset)
-			offset += len(line) + 1
-		}
-	}
+	starts := s.lineStartOffsets()
 	positions := s.keywordPositions(credentialKeywords)
 	for i := 0; i < len(positions); i += 2 {
-		line := sort.SearchInts(s.lineStarts, positions[i]+1) - 1
+		line := sort.SearchInts(starts, positions[i]+1) - 1
 		if n := len(s.candidateLines); n == 0 || s.candidateLines[n-1] != line {
 			s.candidateLines = append(s.candidateLines, line)
 		}

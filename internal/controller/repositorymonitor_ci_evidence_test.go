@@ -656,24 +656,34 @@ func TestRepositoryMonitorEvidenceSanitizerStaysFast(t *testing.T) {
 			"long lines":       strings.Repeat(strings.Repeat("abc ", min(size/8, 1000))+"x\n", max(size/min(size/2, 4002), 1)),
 			"header lines":     strings.Repeat("Authorization: Bearer token is password: api_key = x\n", size/53),
 			"pem marker lines": strings.Repeat("-----"+"BEGIN KEY x\n-----"+"END KEY x\n", size/22),
+			"keyword line":     strings.Repeat("tokenxyz", size/8-1) + "\n",
 		}
 	}
-	for _, tc := range []struct {
-		size  int
-		limit time.Duration
-	}{
-		{size: repositoryMonitorEvidenceRawLimit(repositoryMonitorCIEvidenceSummaryBytes), limit: time.Second},
-		{size: 256 << 10, limit: 10 * time.Second},
-	} {
-		for name, input := range shapes(tc.size) {
-			t.Run(fmt.Sprintf("%s %d bytes", name, tc.size), func(t *testing.T) {
-				start := time.Now()
-				_, _ = repositoryMonitorEvidenceSanitizedLines(input, len(input))
-				if elapsed := time.Since(start); elapsed > tc.limit {
-					t.Fatalf("sanitizing %d bytes took %s, over %s", len(input), elapsed, tc.limit)
-				}
-			})
+	cost := func(sanitize func(string), input string) time.Duration {
+		best := time.Duration(1<<63 - 1)
+		for range 3 {
+			start := time.Now()
+			sanitize(input)
+			best = min(best, time.Since(start))
 		}
+		return best
+	}
+	sanitize := func(input string) { _, _ = repositoryMonitorEvidenceSanitizedLines(input, len(input)) }
+	jobLog := func(input string) {
+		_, _ = repositoryMonitorEvidenceTailText(input, repositoryMonitorCIEvidenceJobLogBytes, repositoryMonitorCIEvidenceJobLogLines)
+	}
+	window := repositoryMonitorCIEvidenceJobLogSanitizeWindow
+	for name := range shapes(window) {
+		t.Run(name, func(t *testing.T) {
+			small, large := cost(sanitize, shapes(window / 4)[name]), cost(sanitize, shapes(window)[name])
+			if large > 8*small+20*time.Millisecond {
+				t.Fatalf("sanitizing %d bytes took %s and %d bytes took %s; want linear growth", window, large, window/4, small)
+			}
+			full := shapes(repositoryMonitorCIEvidenceJobLogRawReadLimit)[name]
+			if elapsed := cost(jobLog, full); elapsed > 10*time.Second || elapsed > 8*cost(jobLog, shapes(repositoryMonitorCIEvidenceJobLogRawReadLimit / 4)[name])+50*time.Millisecond {
+				t.Fatalf("reading a %d-byte job log tail took %s; want it bounded and linear", len(full), elapsed)
+			}
+		})
 	}
 }
 
