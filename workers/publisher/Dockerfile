@@ -54,11 +54,14 @@ LABEL org.opencontainers.image.title="Orka workspace publisher" \
       ai.orka.git.version="2.55.0" \
       ai.orka.git.revision="e9019fcafe0040228b8631c30f97ae1adb61bcdc" \
       ai.orka.git.source.digest="sha256:457fdb04dc8728e007d4688695e6912e6f680727920f2a40bf11eacc17505357"
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade \
+    && apt-get install -y --no-install-recommends \
       ca-certificates \
       libcurl4 \
       libexpat1 \
       zlib1g \
+    && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 0700 -o 65532 -g 65532 \
       /data/publications /data/service /tmp/orka-workspace-publisher/home \

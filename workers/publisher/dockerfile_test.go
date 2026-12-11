@@ -29,6 +29,7 @@ func TestDockerfilePinsCleanRoomProfile(t *testing.T) {
 		"ai.orka.mcp-access=\"false\"",
 		"COPY --from=git-builder /src/COPYING /usr/share/licenses/git/COPYING",
 		"ENTRYPOINT [\"/usr/local/bin/orka-workspace-publisher\"]",
+		"DEBIAN_FRONTEND=noninteractive apt-get -y upgrade",
 	}
 	for _, value := range required {
 		if !strings.Contains(contents, value) {
