@@ -28,31 +28,7 @@ on:
       - scripts/lib/**
       - scripts/apply-acp-production.sh
   push:
-    branches: [main]
-    paths:
-      - .github/workflows/human-approval-v2-e2e.yml
-      - .github/actions/free-disk-space/**
-      - .github/actions/setup-kind/**
-      - .agents/skills/kindctl/**
-      - .github/actions/build-e2e-images/**
-      - scripts/e2e-build-images.sh
-      - scripts/e2e-fetch-images.sh
-      - .dockerignore
-      - Dockerfile
-      - Makefile
-      - api/**
-      - cmd/**
-      - config/**
-      - go.mod
-      - go.sum
-      - internal/**
-      - pkg/**
-      - workers/**
-      - examples/human-approval-v2/**
-      - scripts/human-approval-v2-e2e.sh
-      - scripts/fixtures/human-approval-v2/**
-      - scripts/lib/**
-      - scripts/apply-acp-production.sh
+    branches: [bench/runtime-ci-before-1214, bench/runtime-ci-after-1214]
 
 permissions:
   contents: read
