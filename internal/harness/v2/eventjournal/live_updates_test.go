@@ -65,3 +65,74 @@ func TestJournalAcceptsLiveUpdatesWithoutPersistingThem(t *testing.T) {
 		}
 	}
 }
+
+func TestJournalRejectsInvalidAssistantChunksBeforeBinding(t *testing.T) {
+	t.Parallel()
+	base := testUpdateEvent(2, time.Now().UTC(), harnessv2.UpdateEvent{
+		Kind: harnessv2.UpdateAssistantMessageChunk, AssistantMessage: &harnessv2.AssistantMessageChunk{Text: "hello"},
+	})
+	for _, tc := range []struct {
+		name   string
+		change func(*harnessv2.Event)
+	}{
+		{"protocol", func(e *harnessv2.Event) { e.Protocol = "unsupported" }},
+		{"event type", func(e *harnessv2.Event) { e.Type = harnessv2.EventCompleted }},
+		{"identity", func(e *harnessv2.Event) { e.Identity.RequestDigest = "" }},
+		{"empty message", func(e *harnessv2.Event) { e.Update.AssistantMessage = &harnessv2.AssistantMessageChunk{} }},
+		{"thought with wrong payload", func(e *harnessv2.Event) { e.Update.Kind = harnessv2.UpdateAssistantThoughtChunk }},
+		{"mixed payload", func(e *harnessv2.Event) { e.Update.AssistantThought = &harnessv2.AssistantMessageChunk{Text: "extra"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &State{journal: Journal{MapContext: testMapContext()}}
+			event := base
+			update := *base.Update
+			event.Update = &update
+			tc.change(&event)
+			if _, _, err := state.AppendUpdateIfNew(t.Context(), event); err == nil {
+				t.Fatal("accepted invalid chunk")
+			}
+			if state.promptIdentity.promptValid() || state.processedSequence != 0 {
+				t.Fatal("invalid chunk changed prompt binding or sequence")
+			}
+		})
+	}
+}
+
+func TestJournalAssistantChunkReplayPreservesPromptAndSequence(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	eventStore := storetest.NewFakeExecutionEventStore()
+	state, err := (Journal{EventStore: eventStore, MapContext: testMapContext()}).Open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	message := testUpdateEvent(2, now, harnessv2.UpdateEvent{
+		Kind: harnessv2.UpdateAssistantMessageChunk, AssistantMessage: &harnessv2.AssistantMessageChunk{Text: "hello"},
+	})
+	thought := testUpdateEvent(3, now, harnessv2.UpdateEvent{
+		Kind: harnessv2.UpdateAssistantThoughtChunk, AssistantThought: &harnessv2.AssistantMessageChunk{Text: "thinking"},
+	})
+	for _, chunk := range []harnessv2.Event{message, thought, message, thought} {
+		if row, added, err := state.AppendUpdateIfNew(ctx, chunk); err != nil || added || row != nil || !state.HasUpdate(chunk) {
+			t.Fatalf("append chunk %d: added=%t err=%v", chunk.Identity.Sequence, added, err)
+		}
+	}
+	invalid := thought
+	invalid.Identity.RequestDigest = ""
+	if _, _, err := state.AppendUpdateIfNew(ctx, invalid); err == nil {
+		t.Fatal("skipped validation on a duplicate")
+	}
+	other := message
+	other.Identity.PromptID = "other-prompt"
+	other.Identity.Sequence = 4
+	if _, _, err := state.AppendUpdateIfNew(ctx, other); err == nil {
+		t.Fatal("accepted a chunk from another prompt")
+	}
+	if state.processedSequence != 3 || !state.HasUpdate(thought) || state.HasUpdate(other) {
+		t.Fatal("replay or invalid chunk changed prompt binding or sequence")
+	}
+	if got := len(listJournalEvents(t, ctx, eventStore)); got != 0 {
+		t.Fatalf("persisted %d live chunks", got)
+	}
+}
