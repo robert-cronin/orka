@@ -5,6 +5,7 @@ on:
   schedule:
     - cron: "17 9 * * *"
   push:
+    branches: [main]
     # Run only when something this lane builds or exercises changes. Later
     # patterns override earlier ones, so the self and shared-action paths are
     # re-included after .github is excluded. UI, docs, website, and example

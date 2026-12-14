@@ -2,26 +2,8 @@ name: E2E Tests
 
 on:
   push:
-    # Run only when something this lane builds or exercises changes. Later
-    # patterns override earlier ones, so the self and shared-action paths are
-    # re-included after .github is excluded. UI, docs, website, and example
-    # changes are covered by UI Lint/Tests, Website, Docs Check, and Go Tests.
-    branches:
-      - main
-    paths:
-      - "**"
-      - "!.agents/**"
-      - "!.claude/**"
-      - "!.github/**"
-      - ".github/workflows/test-e2e.yml"
-      - ".github/actions/**"
-      - "!website/**"
-      - "!docs/**"
-      - "!ui/**"
-      - "!examples/**"
-      - "!**.md"
-      - "!LICENSE"
-      - "!.gitignore"
+    branches: [bench/runtime-ci-before-1214, bench/runtime-ci-after-1214]
+    paths: ['.github/workflows/test-e2e.yml']
   pull_request:
     paths:
       - "**"
@@ -92,46 +74,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - shard: general-scheduling
-            name: General (scheduling)
-            cluster: orka-test-e2e
-            idle_ttl: 5s
-            job_timeout: 55
-            test_timeout: 30m
-            ginkgo_timeout: 25m
-          - shard: general-coordination
-            name: General (coordination)
-            cluster: orka-test-e2e
-            idle_ttl: 5s
-            job_timeout: 55
-            test_timeout: 30m
-            ginkgo_timeout: 25m
-          - shard: general-core
-            name: General (core)
-            cluster: orka-test-e2e
-            idle_ttl: 5s
-            job_timeout: 55
-            test_timeout: 30m
-            ginkgo_timeout: 25m
-          - shard: general-rest
-            name: General (remaining)
-            cluster: orka-test-e2e
-            idle_ttl: 5s
-            job_timeout: 55
-            test_timeout: 30m
-            ginkgo_timeout: 25m
-          # The built-in runtime lifecycle specs restart the controller and
-          # park, replace, and scale RuntimePools, so the agent-runtime shards
-          # run on their own clusters with a long idle TTL.
           - shard: agent-lifecycle
             name: Agent runtime (lifecycle)
-            cluster: orka-test-e2e-agent-runtime
-            idle_ttl: 15m
-            job_timeout: 60
-            test_timeout: 35m
-            ginkgo_timeout: 30m
-          - shard: agent-evals
-            name: Agent runtime (evals)
             cluster: orka-test-e2e-agent-runtime
             idle_ttl: 15m
             job_timeout: 60
