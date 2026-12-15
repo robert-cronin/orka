@@ -23,6 +23,15 @@ RUN set -eux; \
     make -C /src prefix=/usr/local \
       NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease NO_PYTHON=YesPlease NO_RUST=YesPlease \
       NO_INSTALL_HARDLINKS=YesPlease install; \
+    for tool in /usr/local/bin/* /usr/local/libexec/git-core/*; do \
+      if [ -f "$tool" ] && [ ! -L "$tool" ] && readelf -h "$tool" >/dev/null 2>&1; then \
+        mkdir -p "/symbols$(dirname "$tool")"; \
+        objcopy --only-keep-debug "$tool" "/symbols$tool.debug"; \
+        strip --strip-unneeded "$tool"; \
+        objcopy --add-gnu-debuglink="/symbols$tool.debug" "$tool"; \
+      fi; \
+    done; \
+    test -s /symbols/usr/local/bin/git.debug; \
     test "$(/usr/local/bin/git version)" = "git version 2.55.0"; \
     rm -rf /usr/local/share/man /usr/local/share/doc /usr/local/share/git-gui /usr/local/share/gitk
 
