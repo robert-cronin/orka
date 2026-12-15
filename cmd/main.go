@@ -1474,7 +1474,7 @@ func main() {
 		checkCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		err := validateDisabledSubstrateRecoveryConfig(
 			checkCtx,
-			mgr.GetAPIReader(),
+			startupListReader{Reader: mgr.GetAPIReader(), log: setupLog},
 			watchNamespace,
 			substrateConfig,
 			substrateConfigErr,
@@ -2780,11 +2780,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("starting manager")
-	if err := controller.ValidateExternalWorkspaceUpgrade(processCtx, mgr.GetAPIReader()); err != nil {
+	preflightStart := time.Now()
+	if err := controller.ValidateExternalWorkspaceUpgrade(processCtx, startupListReader{Reader: mgr.GetAPIReader(), log: setupLog}); err != nil {
 		setupLog.Error(err, "workspace upgrade preflight rejected startup")
 		os.Exit(1)
 	}
+	setupLog.Info("starting manager", "workspacePreflight", time.Since(preflightStart).Round(time.Millisecond).String())
 	if err := mgr.Start(processCtx); err != nil {
 		stopProcess()
 		setupLog.Error(err, "problem running manager")
@@ -2887,9 +2888,12 @@ func workspacePublisherClientFromEnv(
 	if err != nil {
 		return nil, nil, 0, err
 	}
+	retry = retry.forPublisher()
+	probe := publisherProbe{window: publisherInitialWindow, initialDelay: retry.initialDelay}
+	retry.afterTransient = probe.nextDelay
 	capabilities, err := retryStartupStep(ctx, retry, "Workspace/Publisher", isTransientPublisherError,
 		func() (publisherservice.CapabilitiesResponse, error) {
-			readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			readCtx, cancel := context.WithTimeout(ctx, retry.publisherReadTimeout(probe.window))
 			defer cancel()
 			return client.Capabilities(readCtx)
 		})
