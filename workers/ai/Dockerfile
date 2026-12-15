@@ -13,10 +13,16 @@ COPY . .
 
 # Build the worker
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -o worker ./workers/ai
+    CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -trimpath -mod=readonly -ldflags="-s -w" -o worker ./workers/ai && mkdir -p /out/orka-exec
 
-# Runtime stage - using python slim for code_exec tool support
-FROM python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS kubernetes-worker
+WORKDIR /
+COPY --from=builder /workspace/worker /worker
+COPY --from=builder --chown=65532:65532 /out/orka-exec/ /tmp/orka-exec/
+USER 65532:65532
+ENTRYPOINT ["/worker"]
+
+FROM python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381 AS language-runtime
 
 # Install Node.js for JavaScript execution
 RUN apt-get update && apt-get install -y --no-install-recommends \
