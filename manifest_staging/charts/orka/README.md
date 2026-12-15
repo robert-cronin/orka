@@ -19,6 +19,36 @@ and a `development-images-<full-commit>` artifact containing `images.json` and
 `values.json`. Pass the latter with `--values` to pin all nine images together.
 See [Build from source](https://orka-agents.github.io/orka/docs/build-from-source).
 
+## Single-node installation
+
+Pass a values file for a single-node cluster with a dynamic local-path provisioner.
+
+```yaml
+singleNode:
+  enabled: true
+store:
+  persistence:
+    storageClass: local-path
+publisher:
+  persistence:
+    storageClass: local-path
+```
+
+The controller, Publisher and SCM proxy check readiness every second. The
+controller starts probing without the normal readiness delay and checks startup
+every second for up to 600 failures. Changing the default startup period or
+failure count keeps the explicit settings. Liveness and admission stay enabled.
+
+To prebind the two chart-owned claims, supply both `store.persistence.volumeName`
+and `publisher.persistence.volumeName`. Select separate retained volumes for
+the corresponding consumers. Set both storage classes to `""` for classless
+volumes. Before installing, check capacity, ReadWriteOnce access, node affinity
+and each volume's reservation for its intended namespace and claim.
+
+Keep the original values for upgrades and rollback. A live Helm upgrade
+rejects a different volume name on an already bound claim. Offline rendering
+cannot inspect the cluster. Resolve a pending claim in place to preserve data.
+
 ## Values
 
 [values.yaml](values.yaml) contains the chart defaults. Pass your settings to

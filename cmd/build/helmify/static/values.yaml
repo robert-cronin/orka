@@ -1,5 +1,8 @@
 # Orka Helm Chart Values
 
+singleNode:
+  enabled: false
+
 # Cluster DNS domain. The controller API and provider proxy URLs handed to
 # runtimes use fully qualified Service names under it, because native workspace
 # runtimes (Agent Substrate Actors) cannot resolve "<service>.<namespace>.svc".
@@ -581,6 +584,7 @@ publisher:
     annotations: {}
   persistence:
     size: 2Gi
+    volumeName: ""
     storageClass: ""
   resources:
     requests:
@@ -865,6 +869,7 @@ store:
   persistence:
     enabled: true        # ACP control records, gateway history, and Session state require durable RWO storage
     size: 1Gi
+    volumeName: ""
     storageClass: ""     # use cluster default
     accessMode: ReadWriteOnce
 
