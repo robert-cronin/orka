@@ -324,7 +324,7 @@ func (d *ACPDispatcher) dispatchScan(ctx context.Context, retirePools bool) erro
 		if queuedTask.Status.Execution.ControllerEpoch != fence.Epoch || acpTaskHasUnvalidatedSourceIdentity(queuedTask) {
 			continue
 		}
-		if !d.queuedTaskMayNeedSettlementBeforeAdmission(queuedTask, scanStarted) {
+		if !d.queuedTaskMayNeedSettlementBeforeAdmission(ctx, queuedTask, scanStarted) {
 			if !d.isActive(queuedTask.UID) {
 				admissible = append(admissible, queuedTask)
 			}
@@ -3849,7 +3849,7 @@ func taskDeadlineFromTimeout(task *corev1alpha1.Task, now time.Time, timeout tim
 	return startedAt.Add(timeout)
 }
 
-func (d *ACPDispatcher) queuedTaskMayNeedSettlementBeforeAdmission(task *corev1alpha1.Task, now time.Time) bool {
+func (d *ACPDispatcher) queuedTaskMayNeedSettlementBeforeAdmission(ctx context.Context, task *corev1alpha1.Task, now time.Time) bool {
 	if task == nil {
 		return false
 	}
@@ -3863,7 +3863,8 @@ func (d *ACPDispatcher) queuedTaskMayNeedSettlementBeforeAdmission(task *corev1a
 	if checkBoundRuntimeServedByProviderProxy(d.ACPProviderProxyEntraIdentity, binding) != nil {
 		return true
 	}
-	return binding != nil && binding.Agent != nil && binding.Agent.Identity != nil
+	unavailable, err := boundIdentityUnavailable(ctx, d.Client, d.Identity, task, binding)
+	return err != nil || unavailable != ""
 }
 
 type acpRuntimePoolRefusalScan struct {
