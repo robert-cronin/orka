@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useTaskListAll } from '@/hooks/use-tasks'
+import { useTaskCounts, useTaskPage } from '@/hooks/use-tasks'
 import { useSessionListAll } from '@/hooks/use-sessions'
 import { useAgentListAll } from '@/hooks/use-agents'
 import { useToolListAll } from '@/hooks/use-tools'
@@ -13,34 +13,30 @@ import { NeedsYouCard } from './needs-you-card'
 import { loadProblem, loadProblemText } from '@/lib/load-problem'
 
 const PHASES = taskPhaseSchema.options
+const trendBuckets = 12
+const recentTaskCount = 10
 
 export function Overview() {
-  const { data: tasksData, isLoading: tasksLoading, error: tasksError } = useTaskListAll('100', 60000)
+  const { data: taskCounts, isLoading: tasksLoading, error: tasksError } = useTaskCounts({ buckets: trendBuckets, refetchInterval: 60000 })
+  const { data: recentData, isLoading: recentLoading, error: recentError } = useTaskPage({ limit: recentTaskCount, refetchInterval: 60000 })
   const { data: sessionsData, isLoading: sessionsLoading, error: sessionsError } = useSessionListAll('100', 60000)
   const { data: agentsData, isLoading: agentsLoading, error: agentsError } = useAgentListAll()
   const { data: toolsData, isLoading: toolsLoading, error: toolsError } = useToolListAll()
 
-  const tasksProblem = loadProblem(tasksError, tasksData !== undefined)
+  const tasksProblem = loadProblem(tasksError, taskCounts !== undefined)
+  const recentProblem = loadProblem(recentError, recentData !== undefined)
 
-  const tasks = tasksData?.items ?? []
-  const tasksTruncated = tasksData?.truncated ?? Boolean(tasksData?.metadata?.continue)
   const sessionsTruncated = sessionsData?.truncated ?? Boolean(sessionsData?.metadata?.continue)
   const distribution = PHASES.map((phase) => ({
     phase,
-    count: tasks.filter((t) => (t.status?.phase ?? 'Pending') === phase).length,
+    count: taskCounts?.phases[phase] ?? 0,
   })).filter((seg) => seg.count > 0)
 
   return (
     <div className="space-y-6">
       <PageHeader title="Dashboard" description="Overview of your Orka workspace" action={<Link to="/usage" className="text-sm text-primary underline">Usage and PR outcomes</Link>} />
-      {tasksTruncated && !tasksProblem && (
-        <p className="text-sm text-muted-foreground" role="status">
-          Task counts and phase distribution use {tasks.length.toLocaleString()} loaded tasks in resource-key order. More tasks exist.
-        </p>
-      )}
       <StatsCards
-        tasks={tasksData?.items}
-        tasksTruncated={tasksTruncated}
+        taskCounts={taskCounts}
         tasksProblem={tasksProblem}
         sessionCount={sessionsData?.items?.length}
         sessionsTruncated={sessionsTruncated}
@@ -55,9 +51,7 @@ export function Overview() {
       <div className="grid gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-1 lg:self-start">
           <CardHeader>
-            <CardTitle className="text-sm font-medium">
-              {tasksTruncated ? 'Loaded Phase Distribution' : 'Phase Distribution'}
-            </CardTitle>
+            <CardTitle className="text-sm font-medium">Phase Distribution</CardTitle>
           </CardHeader>
           <CardContent>
             {tasksProblem ? (
@@ -71,10 +65,9 @@ export function Overview() {
         </Card>
         <div className="lg:col-span-2">
           <RecentTasks
-            tasks={tasksProblem ? undefined : tasksData?.items}
-            isLoading={tasksLoading}
-            problem={tasksProblem}
-            isTruncated={tasksTruncated}
+            tasks={recentProblem ? undefined : recentData?.items}
+            isLoading={recentLoading}
+            problem={recentProblem}
           />
         </div>
       </div>

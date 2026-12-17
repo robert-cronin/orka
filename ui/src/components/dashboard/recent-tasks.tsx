@@ -13,12 +13,10 @@ export function RecentTasks({
   tasks,
   isLoading,
   problem,
-  isTruncated,
 }: {
   tasks?: Task[]
   isLoading?: boolean
   problem?: LoadProblem
-  isTruncated?: boolean
 }) {
   if (problem) {
     return (
@@ -63,12 +61,7 @@ export function RecentTasks({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{isTruncated ? 'Task sample' : 'Recent Tasks'}</CardTitle>
-        {isTruncated && (
-          <p className="text-xs text-muted-foreground">
-            Sorted by timestamp within the loaded sample. Newer tasks may exist outside it.
-          </p>
-        )}
+        <CardTitle>Recent Tasks</CardTitle>
       </CardHeader>
       <CardContent>
         {recent.length === 0 ? (

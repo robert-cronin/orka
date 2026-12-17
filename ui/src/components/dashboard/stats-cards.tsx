@@ -1,6 +1,7 @@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { ListTodo, Play, CheckCircle, XCircle, MessageSquare, Bot, Wrench } from 'lucide-react'
-import type { Task } from '@/schemas/task'
+import type { TaskPhase } from '@/schemas/task'
+import type { TaskCounts } from '@/lib/task-list'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Sparkline } from '@/components/ui/sparkline'
 import { phaseStyle } from '@/lib/task-status'
@@ -8,8 +9,7 @@ import { cn } from '@/lib/utils'
 import type { LoadProblem } from '@/lib/load-problem'
 
 interface StatsCardsProps {
-  tasks?: Task[]
-  tasksTruncated?: boolean
+  taskCounts?: TaskCounts
   tasksProblem?: LoadProblem
   sessionCount?: number
   sessionsTruncated?: boolean
@@ -40,37 +40,18 @@ function ProblemStat({ resource, problem }: { resource: string; problem: LoadPro
   )
 }
 
-function cumulativeSeries(
-  tasks: Task[],
-  window: { min: number; max: number } | null,
-  buckets = 12,
-): number[] {
-  if (!window) return []
-  const times = tasks
-    .map((t) => (t.metadata.creationTimestamp ? new Date(t.metadata.creationTimestamp).getTime() : NaN))
-    .filter((n) => !Number.isNaN(n))
-  const { min, max } = window
-  const span = max - min || 1
-  const counts = new Array(buckets).fill(0)
-  for (const t of times) {
-    const idx = Math.min(buckets - 1, Math.max(0, Math.floor(((t - min) / span) * buckets)))
-    counts[idx]++
-  }
+function cumulativeSeries(counts: TaskCounts | undefined, phases?: TaskPhase[]): number[] {
+  const buckets = counts?.buckets
+  if (!buckets) return []
+  const all = Object.values(buckets)
+  const selected = phases ? phases.map((phase) => buckets[phase] ?? []) : all
+  const length = Math.max(0, ...all.map((series) => series.length))
   let acc = 0
-  return counts.map((c) => (acc += c))
-}
-
-function taskWindow(tasks: Task[]): { min: number; max: number } | null {
-  const times = tasks
-    .map((t) => (t.metadata.creationTimestamp ? new Date(t.metadata.creationTimestamp).getTime() : NaN))
-    .filter((n) => !Number.isNaN(n))
-  if (times.length === 0) return null
-  return { min: Math.min(...times), max: Math.max(...times) }
+  return Array.from({ length }, (_, i) => (acc += selected.reduce((sum, series) => sum + (series[i] ?? 0), 0)))
 }
 
 export function StatsCards({
-  tasks,
-  tasksTruncated,
+  taskCounts,
   tasksProblem,
   sessionCount,
   sessionsTruncated,
@@ -100,34 +81,27 @@ export function StatsCards({
     )
   }
 
-  const allTasks = tasks ?? []
-  const total = allTasks.length
-  const runningTasks = allTasks.filter(t => t.status?.phase === 'Running')
-  const succeededTasks = allTasks.filter(t => t.status?.phase === 'Succeeded')
-  const failedTasks = allTasks.filter(t => t.status?.phase === 'Failed')
-  const running = runningTasks.length
-  const succeeded = succeededTasks.length
-  const failed = failedTasks.length
+  const total = taskCounts?.total ?? 0
+  const running = taskCounts?.phases.Running ?? 0
+  const succeeded = taskCounts?.phases.Succeeded ?? 0
+  const failed = taskCounts?.phases.Failed ?? 0
 
   const finished = succeeded + failed
   const successRate = finished > 0 ? Math.round((succeeded / finished) * 100) : null
 
-  const window = taskWindow(allTasks)
   const stats = [
-    { label: tasksTruncated ? 'Tasks loaded' : 'Total Tasks', value: total, icon: ListTodo, color: 'text-foreground', spark: 'text-primary', series: cumulativeSeries(allTasks, window) },
-    { label: 'Running', value: running, icon: Play, color: phaseStyle('Running').textClass, spark: phaseStyle('Running').textClass, series: cumulativeSeries(runningTasks, window) },
+    { label: 'Total Tasks', value: total, icon: ListTodo, color: 'text-foreground', spark: 'text-primary', series: cumulativeSeries(taskCounts) },
+    { label: 'Running', value: running, icon: Play, color: phaseStyle('Running').textClass, spark: phaseStyle('Running').textClass, series: cumulativeSeries(taskCounts, ['Running']) },
     {
       label: 'Succeeded',
       value: succeeded,
       icon: CheckCircle,
       color: phaseStyle('Succeeded').textClass,
       spark: phaseStyle('Succeeded').textClass,
-      sub: successRate !== null
-        ? (tasksTruncated ? `${successRate}% of loaded finished tasks` : `${successRate}% success rate`)
-        : undefined,
-      series: cumulativeSeries(succeededTasks, window),
+      sub: successRate !== null ? `${successRate}% success rate` : undefined,
+      series: cumulativeSeries(taskCounts, ['Succeeded']),
     },
-    { label: 'Failed', value: failed, icon: XCircle, color: phaseStyle('Failed').textClass, spark: phaseStyle('Failed').textClass, series: cumulativeSeries(failedTasks, window) },
+    { label: 'Failed', value: failed, icon: XCircle, color: phaseStyle('Failed').textClass, spark: phaseStyle('Failed').textClass, series: cumulativeSeries(taskCounts, ['Failed']) },
   ]
 
   return (

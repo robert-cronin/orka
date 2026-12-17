@@ -75,11 +75,4 @@ describe('RecentTasks', () => {
       expect.stringContaining('older'),
     ])
   })
-
-  it('describes a truncated list as a sample rather than recent tasks', () => {
-    render(<RecentTasks tasks={[makeTask('loaded', 'container', 'Running')]} isTruncated />)
-    expect(screen.getByText('Task sample')).toBeInTheDocument()
-    expect(screen.queryByText('Recent Tasks')).not.toBeInTheDocument()
-    expect(screen.getByText(/Newer tasks may exist outside it/)).toBeInTheDocument()
-  })
 })

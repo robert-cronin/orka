@@ -1,9 +1,13 @@
+import { useMemo, useState } from 'react'
 import { Link } from '@tanstack/react-router'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { ListAccessError } from '@/components/ui/list-access-error'
 import { isForbiddenError } from '@/lib/api-client'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useTaskListAll } from '@/hooks/use-tasks'
+import { useActiveTasks, useTaskCounts, useTaskPage } from '@/hooks/use-tasks'
+import { loadProblem, loadProblemText } from '@/lib/load-problem'
+import { maxTaskPageLimit } from '@/lib/task-list'
 import { useAttentionAll } from '@/hooks/use-attention'
 import { phaseStyle } from '@/lib/task-status'
 import { attentionLanes, attentionSourceNotes, groupByAttention, incompleteText, needsYouEmptyText, type AttentionLane, type KanbanView } from '@/lib/attention-lanes'
@@ -49,19 +53,22 @@ const columns: { phase: TaskPhase; label: string }[] = [
   { phase: 'Cancelled', label: 'Cancelled' },
 ]
 
-function groupByPhase(tasks: Task[]): Record<string, Task[]> {
-  const groups: Record<string, Task[]> = Object.fromEntries(
-    columns.map((c) => [c.phase, [] as Task[]]),
-  )
-  for (const task of tasks) {
-    const phase = task.status?.phase ?? 'Pending'
-    if (groups[phase]) {
-      groups[phase].push(task)
-    } else {
-      groups.Pending.push(task)
-    }
+export const phaseColumnPageSize = 20
+export const doneLanePageSize = 50
+
+function ShowMore({ label, loaded, onMore }: { label: string; loaded: number; onMore: () => void }) {
+  if (loaded >= maxTaskPageLimit) {
+    return (
+      <p className="px-1 text-center text-xs text-muted-foreground">
+        Showing the newest {loaded.toLocaleString()}. <Link to="/tasks" className="text-primary underline">See all tasks</Link>
+      </p>
+    )
   }
-  return groups
+  return (
+    <Button variant="ghost" size="sm" aria-label={`Show more ${label} tasks`} onClick={onMore}>
+      Show more
+    </Button>
+  )
 }
 
 export function KanbanBoard({ view = 'phase' }: { view?: KanbanView }) {
@@ -78,71 +85,75 @@ export function KanbanBoard({ view = 'phase' }: { view?: KanbanView }) {
 }
 
 function PhaseBoard() {
-  const { data, isLoading, error: listError } = useTaskListAll('100', 10000)
-  const error = listError && (isForbiddenError(listError) || !data) ? listError : null
-  const tasks = data?.items ?? []
-  const truncated = Boolean(data?.truncated)
-  const grouped = groupByPhase(tasks)
-
+  const counts = useTaskCounts()
+  const error = counts.error && (isForbiddenError(counts.error) || !counts.data) ? counts.error : null
+  if (error) {
+    return <Card><CardContent><ListAccessError error={error} resource="tasks" /></CardContent></Card>
+  }
   return (
-    <>
-      {truncated && !error && (
-        <p className="text-sm text-muted-foreground" role="status">
-          Column counts use {tasks.length.toLocaleString()} loaded tasks in resource-key order. More tasks exist.
-        </p>
+    <div className="flex gap-4 overflow-x-auto pb-4">
+      {columns.map(({ phase, label }) => (
+        <PhaseColumn key={phase} phase={phase} label={label} total={counts.data?.phases[phase] ?? 0} totalLoading={counts.isLoading} />
+      ))}
+    </div>
+  )
+}
+
+function PhaseColumn({ phase, label, total, totalLoading }: { phase: TaskPhase; label: string; total: number; totalLoading: boolean }) {
+  const [limit, setLimit] = useState(phaseColumnPageSize)
+  const { data, isLoading, error } = useTaskPage({ filters: { phases: [phase] }, limit })
+  const problem = loadProblem(error, data !== undefined)
+  const tasks = problem ? [] : data?.items ?? []
+  const style = phaseStyle(phase)
+  return (
+    <div
+      className={cn(
+        'flex flex-col min-w-[280px] flex-1 rounded-lg border-t-2 px-1 pt-2',
+        style.railClass,
+        style.bgClass,
       )}
-      {error ? (
-        <Card><CardContent><ListAccessError error={error} resource="tasks" /></CardContent></Card>
-      ) : (
-      <div className="flex gap-4 overflow-x-auto pb-4">
-        {columns.map(({ phase, label }) => {
-          const style = phaseStyle(phase)
-          return (
-          <div
-            key={phase}
-            className={cn(
-              'flex flex-col min-w-[280px] flex-1 rounded-lg border-t-2 px-1 pt-2',
-              style.railClass,
-              style.bgClass,
-            )}
-          >
-            <div className="flex items-center gap-2 mb-3 px-1">
-              {style.live && (
-                <span
-                  data-testid="live-indicator"
-                  className="inline-block size-2 rounded-full bg-live motion-safe:animate-pulse-live"
-                  aria-hidden="true"
-                />
-              )}
-              <h2 className="font-semibold text-sm">{label}</h2>
-              <span
-                className={cn(
-                  'inline-flex items-center justify-center rounded-full border bg-card px-2 py-0.5 text-xs font-medium tabular-nums',
-                  style.textClass,
-                )}
-              >
-                {isLoading ? '…' : grouped[phase].length}
-              </span>
-            </div>
-            <div className="flex flex-col gap-2 min-h-[120px] pb-2">
-              {isLoading ? (
-                Array.from({ length: 2 }).map((_, i) => (
-                  <Skeleton key={i} className="h-20 w-full rounded-xl" />
-                ))
-              ) : grouped[phase].length === 0 ? (
-                <p className="text-xs text-muted-foreground text-center py-8">No {label.toLowerCase()} tasks</p>
-              ) : (
-                grouped[phase].map((task) => (
-                  <KanbanCard key={task.metadata.uid || task.metadata.name} task={task} />
-                ))
-              )}
-            </div>
-          </div>
-          )
-        })}
+    >
+      <div className="flex items-center gap-2 mb-3 px-1">
+        {style.live && (
+          <span
+            data-testid="live-indicator"
+            className="inline-block size-2 rounded-full bg-live motion-safe:animate-pulse-live"
+            aria-hidden="true"
+          />
+        )}
+        <h2 className="font-semibold text-sm">{label}</h2>
+        <span
+          className={cn(
+            'inline-flex items-center justify-center rounded-full border bg-card px-2 py-0.5 text-xs font-medium tabular-nums',
+            style.textClass,
+          )}
+        >
+          {totalLoading ? '…' : Math.max(total, tasks.length).toLocaleString()}
+        </span>
       </div>
-      )}
-    </>
+      <div className="flex flex-col gap-2 min-h-[120px] pb-2">
+        {isLoading ? (
+          Array.from({ length: 2 }).map((_, i) => (
+            <Skeleton key={i} className="h-20 w-full rounded-xl" />
+          ))
+        ) : problem ? (
+          <p className="text-xs text-muted-foreground text-center py-8" role="alert">{loadProblemText('tasks', problem)}</p>
+        ) : tasks.length === 0 ? (
+          <p className="text-xs text-muted-foreground text-center py-8">No {label.toLowerCase()} tasks</p>
+        ) : (
+          tasks.map((task) => (
+            <KanbanCard key={task.metadata.uid || task.metadata.name} task={task} />
+          ))
+        )}
+        {!problem && data?.metadata?.continue && (
+          <ShowMore
+            label={label.toLowerCase()}
+            loaded={tasks.length}
+            onMore={() => setLimit((current) => Math.min(current + phaseColumnPageSize, maxTaskPageLimit))}
+          />
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -152,7 +163,7 @@ const laneRail: Record<AttentionLane, string> = {
   done: 'border-status-succeeded bg-status-succeeded/5',
 }
 
-function LaneHeader({ label, count, loading }: { label: string; count: number | undefined; loading: boolean }) {
+function LaneHeader({ label, count, loading }: { label: string; count: number | string | undefined; loading: boolean }) {
   return (
     <div className="flex items-center gap-2 mb-3 px-1">
       <h2 className="font-semibold text-sm">{label}</h2>
@@ -164,15 +175,28 @@ function LaneHeader({ label, count, loading }: { label: string; count: number | 
 }
 
 function AttentionBoard() {
-  const { data, isLoading, error: listError } = useTaskListAll('100', 10000)
+  const active = useActiveTasks(10000)
+  const [doneLimit, setDoneLimit] = useState(doneLanePageSize)
+  const settled = useTaskPage({ filters: { active: false }, limit: doneLimit })
   const attention = useAttentionAll(200, 10000)
-  const error = listError && (isForbiddenError(listError) || !data) ? listError : null
+  const listError = active.error ?? settled.error
+  const loaded = active.data !== undefined && settled.data !== undefined
+  const error = listError && (isForbiddenError(listError) || !loaded) ? listError : null
+  const isLoading = active.isLoading || settled.isLoading
+  const tasks = useMemo(() => {
+    const byKey = new Map<string, Task>()
+    for (const task of [...(settled.data?.items ?? []), ...(active.data?.items ?? [])]) {
+      byKey.set(task.metadata.uid || task.metadata.name, task)
+    }
+    return [...byKey.values()]
+  }, [active.data, settled.data])
+  const moreDone = Boolean(settled.data?.metadata?.continue)
   const attentionError = attention.error && (isForbiddenError(attention.error) || !attention.data) ? attention.error : null
   const attentionStale = attention.error && !attentionError ? attention.error : null
   const unsorted = Boolean(attention.error)
   const ranking = attentionError ? undefined : attention.data
   const items = ranking?.items ?? []
-  const grouped = groupByAttention(data?.items ?? [], items)
+  const grouped = groupByAttention(tasks, items)
   const notes = ranking ? attentionSourceNotes(ranking.sources) : undefined
 
   if (error) {
@@ -199,16 +223,21 @@ function AttentionBoard() {
         </p>
       )}
       {notes?.monitorsNote && <p className="text-sm text-muted-foreground">{notes.monitorsNote}</p>}
-      {data?.truncated && (
+      {active.data?.truncated && (
         <p className="text-sm text-muted-foreground" role="status">
-          Agent working and Done use {(data.items ?? []).length.toLocaleString()} loaded tasks in resource-key order. More tasks exist.
+          Agent working uses the newest {active.data.items.length.toLocaleString()} active tasks. More exist.
         </p>
       )}
       <div className="flex gap-4 overflow-x-auto pb-4">
         {attentionLanes.map(({ lane, label, description }) => {
           const needsYou = lane === 'needsYou'
           const blocked = needsYou ? Boolean(attentionError) : unsorted
-          const count = blocked ? undefined : needsYou ? (ranking ? ranking.total + grouped.needsYou.length - items.length : undefined) : grouped[lane].length
+          const laneCount = needsYou ? 0 : grouped[lane].length
+          const count = blocked
+            ? undefined
+            : needsYou
+              ? (ranking ? ranking.total + grouped.needsYou.length - items.length : undefined)
+              : lane === 'done' && moreDone ? `${laneCount.toLocaleString()}+` : laneCount
           const loading = !blocked && (attention.isPending || (!needsYou && isLoading))
           return (
             <section
@@ -238,6 +267,13 @@ function AttentionBoard() {
                   <p className="text-xs text-muted-foreground text-center py-8">No {label.toLowerCase()} tasks</p>
                 ) : (
                   grouped[lane].map((task: Task) => <KanbanCard key={task.metadata.uid || task.metadata.name} task={task} />)
+                )}
+                {lane === 'done' && !loading && !blocked && moreDone && (
+                  <ShowMore
+                    label="done"
+                    loaded={settled.data?.items.length ?? 0}
+                    onMore={() => setDoneLimit((current) => Math.min(current + doneLanePageSize, maxTaskPageLimit))}
+                  />
                 )}
               </div>
             </section>

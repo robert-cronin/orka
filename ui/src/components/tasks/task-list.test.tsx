@@ -1,9 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, waitFor } from '@/test/test-utils'
+import { act, render, screen, waitFor } from '@/test/test-utils'
+import { render as rawRender } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { server } from '@/test/mocks/server'
-import { maxListWalkPages } from '@/lib/list-api'
+import { serveTasks, type TaskListRequestLog } from '@/test/mocks/task-list'
+import type { Task } from '@/schemas/task'
 
 const navigateMock = vi.hoisted(() => vi.fn())
 
@@ -27,7 +30,7 @@ import { toast } from 'sonner'
 
 import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
-import { TaskList } from './task-list'
+import { TaskList, taskListPageSize } from './task-list'
 
 describe('TaskList', () => {
   beforeEach(() => {
@@ -249,75 +252,109 @@ describe('TaskList paging and access', () => {
     useAuthStore.setState({ token: 'test-token' })
   })
 
-  it('loads every page so a new task whose name sorts last still lists first', async () => {
-    server.use(
-      http.get('/api/v1/tasks', ({ request }) => {
-        const url = new URL(request.url)
-        if (url.searchParams.get('continue') === 'page-2') {
-          return HttpResponse.json({
-            items: [{ metadata: { name: 'zeta-task', namespace: 'default', uid: 'z', creationTimestamp: '2026-03-01T00:00:00Z' }, spec: { type: 'ai' }, status: { phase: 'Succeeded' } }],
-            metadata: {},
-          })
-        }
-        return HttpResponse.json({
-          items: [{ metadata: { name: 'alpha-task', namespace: 'default', uid: 'a', creationTimestamp: '2026-01-01T00:00:00Z' }, spec: { type: 'container' }, status: { phase: 'Running' } }],
-          metadata: { continue: 'page-2', remainingItemCount: 1 },
-        })
-      }),
-    )
-    render(<TaskList />)
-    await screen.findByText('zeta-task')
-    const names = screen.getAllByRole('row').slice(1).map((row) => row.querySelector('a')?.textContent)
-    expect(names).toEqual(['zeta-task', 'alpha-task'])
-    expect(screen.queryByRole('button', { name: /Show more/ })).not.toBeInTheDocument()
-    expect(screen.queryByText(/More tasks exist/)).not.toBeInTheDocument()
-  })
-
-  it('reveals rows incrementally and filters across every loaded task', async () => {
+  function manyTasks(count: number): Task[] {
     const base = Date.parse('2026-01-01T00:00:00Z')
-    const items = Array.from({ length: 30 }, (_, i) => ({
+    return Array.from({ length: count }, (_, i) => ({
       metadata: {
-        name: `task-${String(i).padStart(2, '0')}`,
+        name: `task-${String(i).padStart(3, '0')}`,
         namespace: 'default',
         uid: `uid-${i}`,
         creationTimestamp: new Date(base + i * 60_000).toISOString(),
       },
-      spec: { type: 'container' },
-      status: { phase: 'Succeeded' },
-    }))
-    server.use(http.get('/api/v1/tasks', () => HttpResponse.json({ items, metadata: {} })))
-    const user = userEvent.setup()
-    render(<TaskList />)
-    await screen.findByText('task-29')
-    expect(screen.getAllByRole('row')).toHaveLength(1 + 25)
-    expect(screen.queryByText('task-00')).not.toBeInTheDocument()
-    await user.type(screen.getByLabelText('Filter tasks'), 'task-00')
-    expect(screen.getByText('task-00')).toBeInTheDocument()
-    expect(screen.getByText('1 of 30 loaded')).toBeInTheDocument()
-    await user.clear(screen.getByLabelText('Filter tasks'))
+      spec: { type: i % 2 ? 'agent' : 'container' },
+      status: { phase: i % 3 ? 'Succeeded' : 'Running' },
+    })) as Task[]
+  }
 
-    await user.click(screen.getByRole('button', { name: 'Show more (5 remaining)' }))
-    expect(screen.getAllByRole('row')).toHaveLength(1 + 30)
-    expect(screen.getByText('task-00')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Show more/ })).not.toBeInTheDocument()
+  function rowNames() {
+    return screen.getAllByRole('row').slice(1).map((row) => row.querySelector('a')?.textContent)
+  }
+
+  it('shows the newest page, so a new task whose name sorts last still lists first', async () => {
+    const requests: TaskListRequestLog = []
+    server.use(serveTasks([
+      { metadata: { name: 'alpha-task', namespace: 'default', uid: 'a', creationTimestamp: '2026-01-01T00:00:00Z' }, spec: { type: 'container' }, status: { phase: 'Running' } },
+      { metadata: { name: 'zeta-task', namespace: 'default', uid: 'z', creationTimestamp: '2026-03-01T00:00:00Z' }, spec: { type: 'ai' }, status: { phase: 'Succeeded' } },
+    ], requests))
+    render(<TaskList />)
+    await screen.findByText('zeta-task')
+    expect(rowNames()).toEqual(['zeta-task', 'alpha-task'])
+    expect(screen.queryByRole('navigation', { name: 'Task pages' })).not.toBeInTheDocument()
+    expect(screen.getByText('2 shown, newest first')).toBeInTheDocument()
+    expect(requests).toHaveLength(1)
+    expect(Object.fromEntries(requests[0])).toEqual({ namespace: 'default', limit: '50', view: 'summary', sort: 'newest' })
   })
 
-  it('says so when the list walk stopped at the page cap', async () => {
-    let calls = 0
-    server.use(
-      http.get('/api/v1/tasks', () => {
-        calls += 1
-        return HttpResponse.json({
-          items: [{ metadata: { name: `task-${calls}`, namespace: 'default', uid: `uid-${calls}` }, spec: { type: 'agent' }, status: { phase: 'Running' } }],
-          metadata: { continue: `page-${calls}` },
-        })
-      }),
-    )
+  it('pages older and newer with the cursor, one request per page shown', async () => {
+    const requests: TaskListRequestLog = []
+    server.use(serveTasks(manyTasks(120), requests))
+    const user = userEvent.setup()
     render(<TaskList />)
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      `Only the first ${maxListWalkPages} tasks in resource-key order were loaded, so newer tasks may be missing. More tasks exist.`,
-    )
-    expect(screen.getByText(`${maxListWalkPages} loaded · more available`)).toBeInTheDocument()
+    await screen.findByText('task-119')
+    expect(rowNames()).toHaveLength(taskListPageSize)
+    expect(rowNames()[49]).toBe('task-070')
+    expect(screen.getByText('Page 1 · 50 shown, newest first')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Newer' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Older' }))
+    await screen.findByText('task-069')
+    expect(rowNames()[0]).toBe('task-069')
+    expect(rowNames()).toHaveLength(taskListPageSize)
+    expect(requests[1].get('continue')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Older' }))
+    await screen.findByText('task-019')
+    expect(rowNames()).toHaveLength(20)
+    expect(screen.getByText('Page 3 · 20 shown, newest first')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Older' })).toBeDisabled()
+    expect(requests).toHaveLength(3)
+
+    await user.click(screen.getByRole('button', { name: 'Newer' }))
+    await screen.findByText('task-069')
+    expect(screen.getByText('Page 2 · 50 shown, newest first')).toBeInTheDocument()
+    expect(requests.every((params) => params.get('limit') === '50' && params.get('view') === 'summary')).toBe(true)
+  })
+
+  it('refreshes only the page on screen, whatever the number of tasks', async () => {
+    const requests: TaskListRequestLog = []
+    server.use(serveTasks(manyTasks(5000), requests))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const user = userEvent.setup()
+    rawRender(<QueryClientProvider client={client}><TaskList /></QueryClientProvider>)
+    await screen.findByText('task-4999')
+    await user.click(screen.getByRole('button', { name: 'Older' }))
+    await screen.findByText('task-4949')
+    await user.click(screen.getByRole('button', { name: 'Older' }))
+    await screen.findByText('task-4899')
+    expect(requests).toHaveLength(3)
+
+    await act(() => client.refetchQueries({ queryKey: ['tasks'], type: 'active' }))
+    expect(requests).toHaveLength(4)
+    expect(requests[3].get('continue')).toBe(requests[2].get('continue'))
+    expect(screen.getAllByRole('row')).toHaveLength(1 + taskListPageSize)
+  })
+
+  it('filters on the server across every task, not just the page loaded', async () => {
+    const requests: TaskListRequestLog = []
+    server.use(serveTasks(manyTasks(120), requests))
+    const user = userEvent.setup()
+    render(<TaskList />)
+    await screen.findByText('task-119')
+    expect(screen.queryByText('task-003')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Older' }))
+    await screen.findByText('task-069')
+    await user.type(screen.getByLabelText('Filter tasks'), 'task-00 run')
+    await waitFor(() => expect(rowNames()).toEqual(['task-009', 'task-006', 'task-003', 'task-000']))
+    expect(screen.getByText('4 matching, newest first')).toBeInTheDocument()
+    const searched = requests[requests.length - 1]
+    expect(searched.get('search')).toBe('task-00 run')
+    expect(searched.get('continue')).toBeNull()
+    expect(requests.filter((params) => params.get('search')).length).toBeLessThanOrEqual(2)
+
+    await user.clear(screen.getByLabelText('Filter tasks'))
+    await user.type(screen.getByLabelText('Filter tasks'), 'nothing-like-this')
+    expect(await screen.findByText('No tasks match "nothing-like-this".')).toBeInTheDocument()
   })
 
   it('truncates a long name at every width and keeps the full name in its title', async () => {
@@ -343,23 +380,15 @@ describe('TaskList paging and access', () => {
     expect(screen.getByRole('button', { name: `Delete task ${name}` }).closest('td')).not.toHaveClass('hidden')
   })
 
-  it('lists loaded tasks newest first and keeps Name and Phase visible on narrow screens', async () => {
-    server.use(
-      http.get('/api/v1/tasks', () =>
-        HttpResponse.json({
-          items: [
-            { metadata: { name: 'aaa-oldest', namespace: 'default', uid: '1', creationTimestamp: '2026-01-01T00:00:00Z' }, spec: { type: 'container' }, status: { phase: 'Succeeded' } },
-            { metadata: { name: 'zzz-newest', namespace: 'default', uid: '2', creationTimestamp: '2026-03-01T00:00:00Z' }, spec: { type: 'container' }, status: { phase: 'Running' } },
-            { metadata: { name: 'mmm-middle', namespace: 'default', uid: '3', creationTimestamp: '2026-02-01T00:00:00Z' }, spec: { type: 'ai' }, status: { phase: 'Failed' } },
-          ],
-          metadata: {},
-        }),
-      ),
-    )
+  it('lists tasks newest first and keeps Name and Phase visible on narrow screens', async () => {
+    server.use(serveTasks([
+      { metadata: { name: 'aaa-oldest', namespace: 'default', uid: '1', creationTimestamp: '2026-01-01T00:00:00Z' }, spec: { type: 'container' }, status: { phase: 'Succeeded' } },
+      { metadata: { name: 'zzz-newest', namespace: 'default', uid: '2', creationTimestamp: '2026-03-01T00:00:00Z' }, spec: { type: 'container' }, status: { phase: 'Running' } },
+      { metadata: { name: 'mmm-middle', namespace: 'default', uid: '3', creationTimestamp: '2026-02-01T00:00:00Z' }, spec: { type: 'ai' }, status: { phase: 'Failed' } },
+    ]))
     render(<TaskList />)
     await screen.findByText('zzz-newest')
-    const names = screen.getAllByRole('row').slice(1).map((row) => row.querySelector('a')?.textContent)
-    expect(names).toEqual(['zzz-newest', 'mmm-middle', 'aaa-oldest'])
+    expect(rowNames()).toEqual(['zzz-newest', 'mmm-middle', 'aaa-oldest'])
     expect(screen.getByRole('columnheader', { name: 'Namespace' })).toHaveClass('hidden', 'md:table-cell')
     expect(screen.getByRole('columnheader', { name: 'Type' })).toHaveClass('hidden', 'sm:table-cell')
     expect(screen.getByRole('columnheader', { name: 'Actions' })).toBeInTheDocument()
@@ -368,22 +397,15 @@ describe('TaskList paging and access', () => {
 
   it('filtering by "ai" does not match Container tasks', async () => {
     const user = userEvent.setup()
-    server.use(
-      http.get('/api/v1/tasks', () =>
-        HttpResponse.json({
-          items: [
-            { metadata: { name: 'build', namespace: 'default', uid: '1' }, spec: { type: 'container' }, status: { phase: 'Succeeded' } },
-            { metadata: { name: 'summarize', namespace: 'default', uid: '2' }, spec: { type: 'ai' }, status: { phase: 'Succeeded' } },
-          ],
-          metadata: {},
-        }),
-      ),
-    )
+    server.use(serveTasks([
+      { metadata: { name: 'build', namespace: 'default', uid: '1' }, spec: { type: 'container' }, status: { phase: 'Succeeded' } },
+      { metadata: { name: 'summarize', namespace: 'default', uid: '2' }, spec: { type: 'ai' }, status: { phase: 'Succeeded' } },
+    ]))
     render(<TaskList />)
     await screen.findByText('build')
     await user.type(screen.getByLabelText('Filter tasks'), 'ai')
+    await waitFor(() => expect(screen.queryByText('build')).not.toBeInTheDocument())
     expect(screen.getByText('summarize')).toBeInTheDocument()
-    expect(screen.queryByText('build')).not.toBeInTheDocument()
   })
 
   it('shows a not-authorized panel instead of the empty-state CTA on 403', async () => {

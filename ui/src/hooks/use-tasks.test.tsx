@@ -1,5 +1,5 @@
 import { renderHook, waitFor, act } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import type { ReactNode } from 'react'
 import { server } from '@/test/mocks/server'
@@ -11,7 +11,9 @@ vi.mock('zustand/middleware', () => ({
 import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import {
-  useTaskListAll,
+  useActiveTasks,
+  useTaskCounts,
+  useTaskPage,
   useTask,
   useTaskResult,
   useCreateTask,
@@ -19,6 +21,8 @@ import {
   useTaskEvents,
 } from './use-tasks'
 import { maxListWalkPages } from '@/lib/list-api'
+import { serveTasks, type TaskListRequestLog } from '@/test/mocks/task-list'
+import type { Task, TaskPhase } from '@/schemas/task'
 
 function createWrapper() {
   const queryClient = new QueryClient({
@@ -34,11 +38,78 @@ beforeEach(() => {
   useUIStore.setState({ namespace: 'default', sidebarCollapsed: false, theme: 'light' })
 })
 
-describe('useTaskListAll', () => {
-  it('follows continue tokens and returns all task pages', async () => {
+function listTask(name: string, phase: string, minute: number): Task {
+  return {
+    metadata: { name, namespace: 'default', uid: `uid-${name}`, creationTimestamp: new Date(Date.parse('2026-01-01T00:00:00Z') + minute * 60_000).toISOString() },
+    spec: { type: 'agent' },
+    status: { phase: phase as TaskPhase },
+  }
+}
+
+describe('useTaskPage', () => {
+  it('asks for one newest-first summary page with the filters and cursor it was given', async () => {
+    const requests: TaskListRequestLog = []
+    server.use(serveTasks(Array.from({ length: 7 }, (_, i) => listTask(`task-${i}`, i % 2 ? 'Running' : 'Succeeded', i)), requests))
+
+    const first = renderHook(
+      () => useTaskPage({ filters: { phases: ['Running', 'Pending'], search: '  TASK  ' }, limit: 2, refetchInterval: false }),
+      { wrapper: createWrapper() },
+    )
+    await waitFor(() => expect(first.result.current.data?.items.map((task) => task.metadata.name)).toEqual(['task-5', 'task-3']))
+    const cursor = first.result.current.data?.metadata?.continue
+    expect(cursor).toBeTruthy()
+    expect(Object.fromEntries(requests[0])).toEqual({
+      namespace: 'default', limit: '2', view: 'summary', sort: 'newest', phase: 'Running,Pending', search: 'task',
+    })
+
+    const second = renderHook(
+      () => useTaskPage({ filters: { phases: ['Running', 'Pending'], search: 'task' }, limit: 2, cursor, refetchInterval: false }),
+      { wrapper: createWrapper() },
+    )
+    await waitFor(() => expect(second.result.current.data?.items.map((task) => task.metadata.name)).toEqual(['task-1']))
+    expect(second.result.current.data?.metadata?.continue).toBeUndefined()
+    expect(requests).toHaveLength(2)
+    expect(requests[1].get('continue')).toBe(cursor)
+  })
+
+  it('caps the page size at the server maximum', async () => {
+    const requests: TaskListRequestLog = []
+    server.use(serveTasks([], requests))
+    const { result } = renderHook(() => useTaskPage({ limit: 5000, refetchInterval: false }), { wrapper: createWrapper() })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(requests[0].get('limit')).toBe('500')
+  })
+
+  it('polls one request per interval and pauses while the tab is hidden', async () => {
+    const requests: TaskListRequestLog = []
+    server.use(serveTasks([listTask('only', 'Running', 0)], requests))
+    try {
+      renderHook(() => useTaskPage({ limit: 50, refetchInterval: 20 }), { wrapper: createWrapper() })
+      await waitFor(() => expect(requests.length).toBeGreaterThan(2))
+
+      act(() => focusManager.setFocused(false))
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      const whileHidden = requests.length
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect(requests.length).toBe(whileHidden)
+
+      act(() => focusManager.setFocused(true))
+      await waitFor(() => expect(requests.length).toBeGreaterThan(whileHidden))
+    } finally {
+      focusManager.setFocused(undefined)
+    }
+  })
+})
+
+describe('useActiveTasks', () => {
+  it('follows continue tokens through every active task', async () => {
     const seen: (string | null)[] = []
     server.use(http.get('/api/v1/tasks', ({ request }) => {
-      const token = new URL(request.url).searchParams.get('continue')
+      const params = new URL(request.url).searchParams
+      expect(params.get('active')).toBe('true')
+      expect(params.get('view')).toBe('summary')
+      expect(params.get('limit')).toBe('500')
+      const token = params.get('continue')
       seen.push(token)
       if (!token) {
         return HttpResponse.json({ items: [], metadata: { continue: 'next-page' } })
@@ -49,7 +120,7 @@ describe('useTaskListAll', () => {
       })
     }))
 
-    const { result } = renderHook(() => useTaskListAll('100', false), { wrapper: createWrapper() })
+    const { result } = renderHook(() => useActiveTasks(false), { wrapper: createWrapper() })
 
     await waitFor(() => expect(result.current.data?.items[0]?.metadata.name).toBe('late-running'))
     expect(seen).toEqual([null, 'next-page'])
@@ -60,7 +131,7 @@ describe('useTaskListAll', () => {
       HttpResponse.json({ items: [], metadata: { continue: 'same-page' } }),
     ))
 
-    const { result } = renderHook(() => useTaskListAll('100', false), { wrapper: createWrapper() })
+    const { result } = renderHook(() => useActiveTasks(false), { wrapper: createWrapper() })
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(result.current.error).toEqual(new Error('task list pagination repeated continuation cursor'))
   })
@@ -75,12 +146,44 @@ describe('useTaskListAll', () => {
       })
     }))
 
-    const { result } = renderHook(() => useTaskListAll('100', false), { wrapper: createWrapper() })
+    const { result } = renderHook(() => useActiveTasks(false), { wrapper: createWrapper() })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(calls).toBe(maxListWalkPages)
     expect(result.current.data?.items).toHaveLength(maxListWalkPages)
     expect(result.current.data?.truncated).toBe(true)
     expect(result.current.data?.metadata.continue).toBe(`page-${maxListWalkPages}`)
+  })
+})
+
+describe('useTaskCounts', () => {
+  it('reads per-phase totals and creation buckets in one request', async () => {
+    const requests: TaskListRequestLog = []
+    server.use(serveTasks([
+      listTask('a', 'Succeeded', 0), listTask('b', 'Succeeded', 30), listTask('c', 'Running', 60),
+      { metadata: { name: 'd', namespace: 'default', uid: 'uid-d' }, spec: { type: 'agent' } },
+    ], requests))
+
+    const { result } = renderHook(() => useTaskCounts({ buckets: 2, refetchInterval: false }), { wrapper: createWrapper() })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data).toEqual({
+      total: 4, active: 2, phases: { Succeeded: 2, Running: 1, Pending: 1 },
+      oldest: '2026-01-01T00:00:00.000Z', newest: '2026-01-01T01:00:00.000Z',
+      buckets: { Succeeded: [1, 1], Running: [0, 1] },
+    })
+    expect(requests).toHaveLength(1)
+    expect(Object.fromEntries(requests[0])).toEqual({ namespace: 'default', view: 'counts', buckets: '2' })
+  })
+
+  it('surfaces a forbidden list as an error without retrying', async () => {
+    let calls = 0
+    server.use(http.get('/api/v1/tasks', () => {
+      calls += 1
+      return HttpResponse.json({ error: { code: 403, message: 'not authorized' } }, { status: 403 })
+    }))
+    const { result } = renderHook(() => useTaskCounts({ refetchInterval: 20 }), { wrapper: createWrapper() })
+    await waitFor(() => expect(result.current.error).toBeTruthy())
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(calls).toBe(1)
   })
 })
 

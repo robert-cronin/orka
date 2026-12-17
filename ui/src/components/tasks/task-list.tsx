@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -18,34 +18,42 @@ import { isForbiddenError } from '@/lib/api-client'
 import { Plus, Trash2 } from 'lucide-react'
 import { PageHeader } from '@/components/layout/page-header'
 import { TaskStatusBadge } from './task-status-badge'
-import { useTaskListAll, useDeleteTask } from '@/hooks/use-tasks'
+import { useTaskPage, useDeleteTask } from '@/hooks/use-tasks'
+import { useDebouncedValue } from '@/hooks/use-debounced-value'
+import { useUIStore } from '@/stores/ui'
 import type { Task } from '@/schemas/task'
 import { taskTypeLabel } from '@/lib/task-status'
-import { compareTasksNewestFirst, matchesTaskFilter } from '@/lib/task-filter'
+import { normalizeTaskSearch } from '@/lib/task-list'
 import { timeAgo } from '@/lib/time'
 import { actionErrorMessage } from './action-error'
 import { isTaskDeleting } from './task-state'
 import { TaskStateBadges } from './task-state-badges'
 
-const rowsPerReveal = 25
+export const taskListPageSize = 50
+const searchDebounceMs = 250
 
 export function TaskList() {
-  const { data, isLoading, error: listError } = useTaskListAll('100', 10000)
+  const namespace = useUIStore((s) => s.namespace)
+  const [filter, setFilter] = useState('')
+  const search = normalizeTaskSearch(useDebouncedValue(filter, searchDebounceMs))
+  const scope = `${namespace}\n${search}`
+  const [paging, setPaging] = useState<{ scope: string; cursors: string[] }>({ scope, cursors: [] })
+  const cursors = paging.scope === scope ? paging.cursors : []
+  const { data, isLoading, isPlaceholderData, error: listError } = useTaskPage({
+    filters: { search },
+    limit: taskListPageSize,
+    cursor: cursors[cursors.length - 1],
+  })
   const error = listError && (isForbiddenError(listError) || !data) ? listError : null
   const deleteTask = useDeleteTask()
   const navigate = useNavigate()
-  const [filter, setFilter] = useState('')
-  const [shownCount, setShownCount] = useState(rowsPerReveal)
   const [pendingDelete, setPendingDelete] = useState<Task | null>(null)
   const deletingRef = useRef(false)
 
-  const tasks = useMemo(
-    () => (error ? [] : [...(data?.items ?? [])].sort(compareTasksNewestFirst)),
-    [data, error],
-  )
-  const matching = useMemo(() => tasks.filter((task) => matchesTaskFilter(task, filter)), [tasks, filter])
-  const visible = matching.slice(0, shownCount)
-  const truncated = !error && Boolean(data?.truncated)
+  const tasks = error ? [] : data?.items ?? []
+  const older = error || isPlaceholderData ? undefined : data?.metadata?.continue || undefined
+  const page = cursors.length + 1
+  const paged = page > 1 || Boolean(older)
 
   async function confirmDelete() {
     if (!pendingDelete || deletingRef.current) return
@@ -85,17 +93,12 @@ export function TaskList() {
           className="h-9 max-w-sm"
         />
         {tasks.length > 0 && (
-          <span className="text-xs text-muted-foreground">
-            {filter ? `${matching.length} of ${tasks.length} loaded` : `${tasks.length} loaded`}
-            {truncated ? ' · more available' : ''}
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {paged ? `Page ${page} · ` : ''}
+            {tasks.length.toLocaleString()} {search ? 'matching' : 'shown'}, newest first
           </span>
         )}
       </div>
-      {truncated && (
-        <p className="text-sm text-muted-foreground" role="status">
-          Only the first {tasks.length.toLocaleString()} tasks in resource-key order were loaded, so newer tasks may be missing. More tasks exist.
-        </p>
-      )}
       <div className="rounded-md border">
         <Table>
           <TableHeader>
@@ -126,17 +129,11 @@ export function TaskList() {
             ) : tasks.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
-                  No tasks found. Create one to get started.
-                </TableCell>
-              </TableRow>
-            ) : visible.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={6} className="text-center text-muted-foreground py-8">
-                  No loaded tasks match "{filter.trim()}".
+                  {search ? `No tasks match "${search}".` : page > 1 ? 'No older tasks.' : 'No tasks found. Create one to get started.'}
                 </TableCell>
               </TableRow>
             ) : (
-              visible.map((task: Task) => (
+              tasks.map((task: Task) => (
                 <TableRow
                   key={task.metadata.uid || task.metadata.name}
                   className="cursor-pointer"
@@ -186,12 +183,20 @@ export function TaskList() {
           </TableBody>
         </Table>
       </div>
-      {matching.length > visible.length && (
-        <div className="flex justify-center">
-          <Button variant="outline" onClick={() => setShownCount((count) => count + rowsPerReveal)}>
-            Show more ({matching.length - visible.length} remaining)
+      {paged && (
+        <nav aria-label="Task pages" className="flex items-center justify-center gap-3">
+          <Button variant="outline" disabled={page === 1} onClick={() => setPaging({ scope, cursors: cursors.slice(0, -1) })}>
+            Newer
           </Button>
-        </div>
+          <span className="text-xs text-muted-foreground tabular-nums">Page {page}</span>
+          <Button
+            variant="outline"
+            disabled={!older}
+            onClick={() => { if (older) setPaging({ scope, cursors: [...cursors, older] }) }}
+          >
+            Older
+          </Button>
+        </nav>
       )}
       <Dialog open={pendingDelete !== null} onOpenChange={(open) => { if (!open && !deleteTask.isPending) setPendingDelete(null) }}>
         <DialogContent>

@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { act, render, screen, waitFor, within } from '@/test/test-utils'
 import { http, HttpResponse } from 'msw'
 import { server } from '@/test/mocks/server'
+import { serveTasks, type TaskListRequestLog } from '@/test/mocks/task-list'
+import type { Task } from '@/schemas/task'
 
 vi.mock('zustand/middleware', () => ({
   persist: (fn: unknown) => fn,
@@ -95,14 +97,7 @@ describe('Overview', () => {
       spec: { type: 'container' },
       status: { phase },
     })
-    server.use(
-      http.get('/api/v1/tasks', () =>
-        HttpResponse.json({
-          items: [mk('a', 'Running'), mk('b', 'Scheduled'), mk('c', 'Cancelled')],
-          metadata: {},
-        }),
-      ),
-    )
+    server.use(serveTasks([mk('a', 'Running'), mk('b', 'Scheduled'), mk('c', 'Cancelled')] as Task[]))
     render(<Overview />)
     const heading = await screen.findByText('Phase Distribution')
     const card = heading.closest('[data-slot="card"]') as HTMLElement
@@ -114,19 +109,21 @@ describe('Overview', () => {
     expect(within(card).getByText('Running')).toBeInTheDocument()
   })
 
-  it('follows list pagination before calculating dashboard totals', async () => {
+  it('reads task totals and the newest tasks in two requests however many tasks exist', async () => {
     const paged = (resource: string, first: unknown[], second: unknown[]) =>
       http.get(`/api/v1/${resource}`, ({ request }) => {
         const cursor = new URL(request.url).searchParams.get('continue')
         return HttpResponse.json(cursor ? { items: second, metadata: {} } : { items: first, metadata: { continue: `${resource}-next` } })
       })
-    const task = (name: string) => ({
-      metadata: { name, namespace: 'default', uid: name, creationTimestamp: new Date().toISOString() },
+    const base = Date.parse('2026-01-01T00:00:00Z')
+    const tasks = Array.from({ length: 1200 }, (_, i) => ({
+      metadata: { name: `task-${String(i).padStart(4, '0')}`, namespace: 'default', uid: `uid-${i}`, creationTimestamp: new Date(base + i * 60_000).toISOString() },
       spec: { type: 'container' },
-      status: { phase: 'Succeeded' },
-    })
+      status: { phase: i % 4 === 0 ? 'Running' : 'Succeeded' },
+    })) as Task[]
+    const requests: TaskListRequestLog = []
     server.use(
-      paged('tasks', [task('one')], [task('two')]),
+      serveTasks(tasks, requests),
       paged('sessions', [{ id: 'one' }], [{ id: 'two' }, { id: 'three' }]),
       paged('agents', [{ metadata: { name: 'one' }, spec: {} }], [{ metadata: { name: 'two' }, spec: {} }, { metadata: { name: 'three' }, spec: {} }, { metadata: { name: 'four' }, spec: {} }]),
       paged('tools', [{ metadata: { name: 'one' } }], [{ metadata: { name: 'two' } }, { metadata: { name: 'three' } }, { metadata: { name: 'four' } }, { metadata: { name: 'five' } }]),
@@ -134,13 +131,24 @@ describe('Overview', () => {
 
     render(<Overview />)
     const cardValue = async (title: string, value: string) => {
-      const heading = await screen.findByText(title)
+      const heading = (await screen.findAllByText(title)).find((element) => element.getAttribute('data-slot') === 'card-title')!
       const card = heading.closest('[data-slot="card"]') as HTMLElement
       await waitFor(() => expect(within(card).getByText(value)).toBeInTheDocument())
+      return card
     }
-    await cardValue('Total Tasks', '2')
+    await cardValue('Total Tasks', '1200')
+    await cardValue('Running', '300')
+    expect(within(await cardValue('Succeeded', '900')).getByRole('img', { name: /succeeded trend/i })).toBeInTheDocument()
     await cardValue('Sessions', '3')
     await cardValue('Agents', '4')
     await cardValue('Tools', '5')
+    expect(await screen.findByText('task-1199')).toBeInTheDocument()
+    expect(screen.getByText('task-1190')).toBeInTheDocument()
+    expect(screen.queryByText('task-1189')).not.toBeInTheDocument()
+    expect(screen.queryByText(/More tasks exist/)).not.toBeInTheDocument()
+
+    expect(requests.map((params) => `${params.get('view')}:${params.get('limit') ?? ''}`).sort()).toEqual(['counts:', 'summary:10'])
+    expect(requests.find((params) => params.get('view') === 'counts')?.get('buckets')).toBe('12')
+    expect(requests.find((params) => params.get('view') === 'summary')?.get('sort')).toBe('newest')
   })
 })
