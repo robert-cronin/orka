@@ -150,7 +150,7 @@ function LaneHeader({ label, count, loading }: { label: string; count: number | 
 
 function AttentionBoard() {
   const { data, isLoading, error: listError } = useTaskListAll('100', 10000)
-  const attention = useAttentionAll(200, 10000)
+  const attention = useAttentionAll(10000)
   const error = listError && (isForbiddenError(listError) || !data) ? listError : null
   const attentionError = attention.error && (isForbiddenError(attention.error) || !attention.data) ? attention.error : null
   const attentionStale = attention.error && !attentionError ? attention.error : null
