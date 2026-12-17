@@ -45,3 +45,47 @@ func TestControllerEpochManagerBoundsMutationRetries(t *testing.T) {
 		})
 	}
 }
+
+type changingLeaseProbe struct {
+	store.ControllerEpochStore
+	requested []int64
+	cause     error
+}
+
+func (p *changingLeaseProbe) GetControllerEpoch(ctx context.Context, name string) (*store.ControllerEpoch, error) {
+	if len(p.requested) < 3 {
+		return nil, p.cause
+	}
+	return p.ControllerEpochStore.GetControllerEpoch(ctx, name)
+}
+
+func (p *changingLeaseProbe) RequestControllerEpochHandoff(_ context.Context, _, _ string, expected int64) {
+	p.requested = append(p.requested, expected)
+}
+
+func TestControllerEpochReadRetriesOnlyMutationConflicts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		authority, _ := newKubernetesControllerEpochAuthority(t)
+		current := advanceKubernetesControllerEpoch(t, t.Context(), authority, 1)
+		for _, expected := range []int64{0, 1} {
+			probe := &changingLeaseProbe{ControllerEpochStore: authority, cause: store.ErrControllerEpochMutationContention}
+			m := NewControllerEpochManager(probe, "next")
+			epoch, err := m.readForAcquisition(t.Context(), expected)
+			require.NoError(t, err)
+			require.Equal(t, current, epoch)
+			require.Equal(t, []int64{expected, expected, expected}, probe.requested)
+		}
+		for _, cause := range []error{store.ErrValidation, store.ErrConflict, context.Canceled} {
+			probe := &changingLeaseProbe{ControllerEpochStore: authority, cause: cause}
+			_, err := NewControllerEpochManager(probe, "next").readForAcquisition(t.Context(), 0)
+			require.ErrorIs(t, err, cause)
+			require.Empty(t, probe.requested)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+		defer cancel()
+		probe := &changingLeaseProbe{ControllerEpochStore: authority, cause: store.ErrControllerEpochMutationContention}
+		_, err := NewControllerEpochManager(probe, "next").readForAcquisition(ctx, 1)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, []int64{1, 1}, probe.requested)
+	})
+}

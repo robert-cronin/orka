@@ -54,6 +54,7 @@ type epochMutationBatch struct {
 	fence        store.ControllerEpochFence
 	keys         map[mutationRecord]struct{}
 	remaining    atomic.Int32
+	cancelled    atomic.Bool
 	ready        chan struct{}
 	snapshot     epochSnapshot
 	err          error
@@ -93,8 +94,11 @@ func (b *epochMutationBatches) seal(group *epochMutationBatch) {
 		b.pending = nil
 	}
 	b.mu.Unlock()
-	if group.err == nil && group.remaining.Load() > 1 {
+	if group.err == nil && (group.remaining.Load() > 1 || group.snapshot.reusable) {
 		group.deadline = time.Now().Add(epochMutationWorkTimeout)
+		if written := group.snapshot.writtenAt; !written.IsZero() && group.deadline.After(written.Add(interlockWorkLimit)) {
+			group.deadline = written.Add(interlockWorkLimit)
+		}
 		if group.remaining.Load() > maxConcurrentMutations {
 			group.permits = make(chan struct{}, maxConcurrentMutations)
 		}
@@ -178,7 +182,12 @@ func (s *Store) admitMutation(ctx, wait context.Context, group *epochMutationBat
 			return ctx, epochSnapshot{}, active.Err()
 		}
 	}
-	snapshot.cancel = cancel
+	snapshot.cancel = func() {
+		if active.Err() != nil {
+			group.cancelled.Store(true)
+		}
+		cancel()
+	}
 	if !time.Now().Before(group.deadline) {
 		s.releaseControllerEpochMutation(snapshot)
 		return ctx, epochSnapshot{}, context.DeadlineExceeded
@@ -192,7 +201,11 @@ func (s *Store) admitMutation(ctx, wait context.Context, group *epochMutationBat
 
 func (s *Store) leaveMutationBatch(group *epochMutationBatch) {
 	if group.remaining.Add(-1) == 0 && group.err == nil {
-		s.releaseControllerEpochMutation(group.snapshot)
+		snapshot := group.snapshot
+		if group.cancelled.Load() {
+			snapshot.reusable = false
+		}
+		s.releaseControllerEpochMutation(snapshot)
 	}
 }
 
@@ -204,7 +217,7 @@ func (s *Store) acquireMutationSlot(ctx context.Context, mode epochMutationMode)
 	if err := s.epochMutations.Acquire(ctx, 1); err != nil {
 		return err
 	}
-	if mode == batchedEpochMutation {
+	if mode == batchedEpochMutation && !s.interlock.enabled {
 		if err := s.handoff.wait(ctx); err != nil {
 			s.epochMutations.Release(1)
 			return err

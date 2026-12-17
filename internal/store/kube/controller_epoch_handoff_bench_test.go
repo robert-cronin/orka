@@ -32,11 +32,19 @@ func handoffClients(b testing.TB) (client.WithWatch, client.WithWatch) {
 }
 
 func TestACPControllerHandoffUnderLoad(t *testing.T) {
+	testControllerHandoff(t, false)
+}
+
+func TestACPControllerHandoffWithReuse(t *testing.T) {
+	testControllerHandoff(t, true)
+}
+
+func testControllerHandoff(t *testing.T, held bool) {
 	raw, other := handoffClients(t)
 	for _, n := range []int{4, 64} {
 		for _, mode := range []string{"epoch", "hold"} {
 			t.Run(fmt.Sprintf("%s/tasks=%d", mode, n), func(t *testing.T) {
-				blocked, tries := runHandoffUnderLoad(t, raw, other, mode, n)
+				blocked, tries := runHandoffUnderLoad(t, raw, other, mode, n, WithControllerEpochInterlockHold(held))
 				t.Logf("fenced %d writers in %s after %d calls", n, blocked, tries)
 			})
 		}
@@ -44,10 +52,18 @@ func TestACPControllerHandoffUnderLoad(t *testing.T) {
 }
 
 func BenchmarkACPControllerHandoff(parent *testing.B) {
+	benchmarkControllerHandoff(parent, false)
+}
+
+func BenchmarkACPControllerHandoffWithReuse(parent *testing.B) {
+	benchmarkControllerHandoff(parent, true)
+}
+
+func benchmarkControllerHandoff(parent *testing.B, held bool) {
 	raw, other := handoffClients(parent)
 	for _, n := range []int{4, 64} {
 		for _, mode := range []string{"epoch", "hold"} {
-			parent.Run(fmt.Sprintf("%s/tasks=%d", mode, n), func(b *testing.B) {
+			if !parent.Run(fmt.Sprintf("%s/tasks=%d", mode, n), func(b *testing.B) {
 				b.Cleanup(func() {
 					if b.Failed() {
 						parent.Fail()
@@ -57,19 +73,21 @@ func BenchmarkACPControllerHandoff(parent *testing.B) {
 				var elapsed time.Duration
 				var attempts int
 				for range b.N {
-					blocked, tries := runHandoffUnderLoad(b, raw, other, mode, n)
+					blocked, tries := runHandoffUnderLoad(b, raw, other, mode, n, WithControllerEpochInterlockHold(held))
 					elapsed += blocked
 					attempts += tries
 				}
 				b.ReportMetric(float64(elapsed)/float64(time.Millisecond)/float64(b.N), "ms/handoff")
 				b.ReportMetric(float64(attempts)/float64(b.N), "calls/handoff")
 				b.ReportMetric(float64(n), "writers-fenced")
-			})
+			}) {
+				parent.FailNow()
+			}
 		}
 	}
 }
 
-func runHandoffUnderLoad(b testing.TB, raw, other client.WithWatch, mode string, n int) (time.Duration, int) {
+func runHandoffUnderLoad(b testing.TB, raw, other client.WithWatch, mode string, n int, options ...Option) (time.Duration, int) {
 	b.Helper()
 	ctx, cancel := context.WithTimeout(b.Context(), 25*time.Second)
 	defer cancel()
@@ -80,7 +98,8 @@ func runHandoffUnderLoad(b testing.TB, raw, other client.WithWatch, mode string,
 		tasks[i] = corev1alpha1.Task{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("agent-%d", i), Namespace: ns.Name}, Spec: corev1alpha1.TaskSpec{Type: corev1alpha1.TaskTypeAgent, Prompt: "benchmark"}}
 		require.NoError(b, raw.Create(ctx, &tasks[i]))
 	}
-	s, err := New(raw, ns.Name, WithAPIReader(raw), WithWatchNamespace(ns.Name))
+	options = append(options, WithAPIReader(raw), WithWatchNamespace(ns.Name))
+	s, err := New(raw, ns.Name, options...)
 	require.NoError(b, err)
 	successor, err := New(other, ns.Name, WithAPIReader(other), WithWatchNamespace(ns.Name))
 	require.NoError(b, err)

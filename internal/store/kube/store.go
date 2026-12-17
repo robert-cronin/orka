@@ -66,6 +66,8 @@ type Store struct {
 	sessionCleanupLocks   sessionCleanupLockSet
 	epochMutations        *semaphore.Weighted
 	handoff               epochHandoff
+	interlock             epochInterlock
+	requests              epochRequests
 	mutationBatches       epochMutationBatches
 	turnBatches           epochMutationBatches
 }
@@ -103,6 +105,9 @@ func New(kubeClient client.Client, controlNamespace string, options ...Option) (
 		if err := option(result); err != nil {
 			return nil, err
 		}
+	}
+	if result.interlock.enabled && result.reader == nil {
+		return nil, store.ValidationErrorf("controller epoch interlock reuse requires an uncached Kubernetes API reader")
 	}
 	return result, nil
 }

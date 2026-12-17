@@ -96,7 +96,7 @@ func (m *ControllerEpochManager) Start(ctx context.Context) error {
 	}
 	acquisitionCtx, cancelAcquisition := context.WithTimeout(ctx, defaultEpochAcquisitionTimeout)
 	defer cancelAcquisition()
-	current, err := readControllerEpoch(acquisitionCtx, m.Store, m.Name)
+	current, err := m.readForAcquisition(acquisitionCtx, 0)
 	if err != nil {
 		return err
 	}
@@ -121,7 +121,7 @@ func (m *ControllerEpochManager) Start(ctx context.Context) error {
 		if !errors.Is(err, store.ErrConflict) {
 			return fmt.Errorf("advance controller epoch: %w", err)
 		}
-		observed, readErr := readControllerEpoch(acquisitionCtx, m.Store, m.Name)
+		observed, readErr := m.readForAcquisition(acquisitionCtx, pending.change.ExpectedEpoch)
 		if readErr != nil {
 			return fmt.Errorf("reconcile controller epoch CAS conflict: %w", readErr)
 		}
@@ -152,7 +152,37 @@ func (m *ControllerEpochManager) Start(ctx context.Context) error {
 		}
 	}
 	cancelAcquisition()
+	defer m.stopInterlock(ctx)
 	return m.openStorage(ctx, *acquired)
+}
+
+func (m *ControllerEpochManager) readForAcquisition(ctx context.Context, expected int64) (*store.ControllerEpoch, error) {
+	for attempt := 1; ; attempt++ {
+		current, err := readControllerEpoch(ctx, m.Store, m.Name)
+		if !errors.Is(err, store.ErrControllerEpochMutationContention) {
+			return current, err
+		}
+		if requester, ok := m.Store.(interface {
+			RequestControllerEpochHandoff(context.Context, string, string, int64)
+		}); ok {
+			requester.RequestControllerEpochHandoff(ctx, m.Name, m.HolderID, expected)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("read controller epoch during handoff: %w", ctx.Err())
+		case <-time.After(store.ControllerEpochCASRetryDelay(attempt, true)):
+		}
+	}
+}
+
+func (m *ControllerEpochManager) stopInterlock(ctx context.Context) {
+	if stopper, ok := m.Store.(interface{ StopControllerEpochInterlock(context.Context) error }); ok {
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := stopper.StopControllerEpochInterlock(shutdown); err != nil {
+			logf.FromContext(ctx).Error(err, "Release controller epoch interlock on shutdown")
+		}
+	}
 }
 
 func (m *ControllerEpochManager) openStorage(ctx context.Context, acquired store.ControllerEpoch) error {

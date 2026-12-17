@@ -407,9 +407,18 @@ func TestMutationBatchSessionCreationConflicts(t *testing.T) {
 }
 
 func TestPromptStartRequestBudget(t *testing.T) {
+	promptStartRequestBudget(t, false)
+}
+
+func TestHeldPromptStartRequestBudget(t *testing.T) {
+	promptStartRequestBudget(t, true)
+}
+
+func promptStartRequestBudget(t *testing.T, held bool) {
 	synctest.Test(t, func(t *testing.T) {
 		const n = 4
 		s, c, fence := newTestStoreWithEpoch(t)
+		require.NoError(t, WithControllerEpochInterlockHold(held)(s))
 		tasks := make([]*corev1alpha1.Task, n)
 		for i := range tasks {
 			name := fmt.Sprintf("agent-%d", i)
@@ -469,6 +478,13 @@ func TestPromptStartRequestBudget(t *testing.T) {
 			}
 		}
 		require.Zero(t, taskLists.Load())
+		if held {
+			require.NoError(t, s.ReleaseHeldControllerEpochInterlock(t.Context()))
+			require.Equal(t, int64(2*len(promptStartStates)+2), fences.Load())
+			require.LessOrEqual(t, api.Load(), int64(70))
+			require.LessOrEqual(t, time.Since(start), 170*time.Millisecond)
+			return
+		}
 		require.Equal(t, int64(4*len(promptStartStates)), fences.Load())
 		require.LessOrEqual(t, api.Load(), int64(82))
 		require.LessOrEqual(t, time.Since(start), 230*time.Millisecond)

@@ -1,5 +1,8 @@
 # ACP control-store measurements
 
+For the optional reuse mode, see [reusing a Lease between batches](#reusing-a-lease-between-batches).
+The initial results below measure batching with immediate release.
+
 At the default [four dispatch workers](../../internal/controller/acp_dispatcher.go),
 the [prompt benchmark](../../internal/store/kube/controller_epoch_bench_test.go)
 went from 9.13 to 44.4 successful mutations per second. Mutation p95
@@ -193,8 +196,8 @@ Kubernetes objects and waits for ownership.
   acquisition. A repeated key, a different fence or reaching 256 keys
   starts another group. Once the acquisition finishes, membership closes.
   Up to 32 operations run at once. The last participant releases the
-  token. A group never waits to fill or retains the token while idle.
-* Under continuous load, after 800 ms of back-to-back work the next
+  token by default. A group never waits to fill.
+* With reuse off, under continuous load, after 800 ms of back-to-back work the next
   batch waits until 120 ms have elapsed since release before requesting
   the Lease again. Natural gaps count toward this time. Callers
   still validate the live fence after waiting. Exclusive operations and
@@ -246,7 +249,7 @@ The initial batching implementation released its token immediately after
 each batch. A continuously busy writer could reacquire it before another
 controller finished reading and comparing the Lease. The rollback
 [experiment on interlock reuse](https://github.com/orka-agents/orka/pull/1218#issuecomment-7033680011)
-motivated testing this case even though there is no idle reuse here.
+motivated testing this case before adding optional reuse.
 
 In the [handoff benchmark](../../internal/store/kube/controller_epoch_handoff_bench_test.go),
 one client keeps starting new attempts while a second tries to advance
@@ -278,7 +281,7 @@ with the race detector enabled. All 408 previous writer instances were
 refused. No in-flight or subsequently applied old attempt write was
 observed at the barrier. In this run the slowest takeover took 2.63 s and
 the slowest hold 5.89 s. The window improves access for a contender.
-It cannot guarantee a particular latency. No contender depends on a new Lease field.
+It cannot guarantee a particular latency. These tuning trials predate explicit handoff requests.
 
 ### Retries under continuous load
 
@@ -344,6 +347,117 @@ Drain the original controller before enabling a successor. Confirm that
 queued mutations have finished and obtain a fresh fence before dispatch.
 Use an actual upgrade and rollback test with both binaries before rollout.
 An older writer does not implement the candidate's handoff schedule.
+
+## Reusing a Lease between batches
+
+The batching results above describe the original immediate-release
+implementation. [Draft #1218](https://github.com/orka-agents/orka/pull/1218)
+explores saving a pair of Lease writes between consecutive mutations.
+This implementation applies that idea to a group of independent writes
+and adds a way to ask a busy writer to stop. It keeps the existing
+Kubernetes authority, duplicate checks and exclusive recovery operations.
+
+### What runs by default
+
+The last participant releases the mutation lock. The 800 ms burst and
+120 ms handoff window still apply. The controller can request and
+recognize a handoff even when reuse is off. Install the current Lease
+admission policy before upgrading. It reserves takeover requests for the
+controller, including requests created with a generated name.
+
+With `--controller-epoch-interlock-hold` enabled, a successful eligible
+group can keep its acquisition across at most 500 ms of inactivity.
+A new group cannot reuse the acquisition once it is five seconds old.
+These limits govern admission. They do not shorten the two-minute crash
+expiry or interrupt a write that has already started.
+
+* The store requires an explicit uncached API reader. Each group checks
+  the live Lease, the epoch mirror and any storage hold. Reuse requires
+  the same fence, Lease UID, resource version and mutation value with
+  enough lifetime remaining. A timer can release only its own acquisition.
+* All groups eligible for reuse have a 20-second work budget, including
+  a single participant. A canceled active participant disables reuse.
+  An uncertain release is retried with ownership checks. It cannot supply
+  an acquisition for another group.
+* Exclusive operations, holds and recovery never reuse a parked lock.
+  Shutdown disables parking and attempts to release the lock after
+  in-flight work has finished.
+
+### Handoff under load
+
+A contender can write a separate `controller-epoch-takeover-*` Lease
+targeting the predecessor's UID and epoch. A request only asks a writer
+to yield. Only a successful update of the authoritative Lease can confer
+ownership. A busy writer normally probes between groups at 250 ms
+intervals. An observed request revision stops admitting writes for at
+most 1.75 seconds on the writer's local clock. A caller can renew it.
+
+A contender renews at most every 500 ms. If the authoritative revision
+stays unchanged through the five-second reuse window and the 1.75-second
+request lifetime, it checks the request every five seconds and repairs
+a missing request. Progress restores the shorter interval. Clearing a
+request requires the exact UID and resource version that the contender
+wrote. No change to an advisory record extends the authoritative expiry.
+
+In a local two-process crash test, continuous renewal caused 134 advisory
+writes while the real controller manager waited for two minutes. With
+the quiet period it made 10 writes and 31 advisory reads. Both runs
+made 173 epoch acquisition attempts, waited until expiry, recovered
+the same four records by UID and rejected the obsolete fence.
+`TestEpochRequestStalledLeaseBudget` limits a more frequent simulated
+contender to 14 writes.
+
+### Matched storage work
+
+These local measurements compare the draft at `9e50d654f` with reuse
+enabled, batching at `552b85c4d`, and this implementation with reuse
+enabled. Each cell is the median wall time in **seconds for the whole
+group**, including final release. Lower is better. Each group starts
+one turn on each of four existing sessions.
+
+| Workload | Added delay per request | Draft | Batching | Combined |
+| --- | ---: | ---: | ---: | ---: |
+| Simultaneous | 0 ms | 0.819 | 1.929 | 0.155 |
+| Simultaneous | 5 ms | 2.236 | 2.208 | 0.645 |
+| Staggered with pause | 0 ms | 1.712 | 2.936 | 1.142 |
+| Staggered with pause | 5 ms | 2.911 | 2.515 | 1.589 |
+
+The comparison used three fresh local Kubernetes 1.37 API servers per
+configuration, SQLite, Go 1.27.4 and four Go schedulers on Apple silicon.
+It rotated implementation order and the order of 1, 4 and 16 workers.
+All three used the same versioned transition calls, including an attempt
+read before every transition, with owner lookup by UID. Each turn had
+to finish with a released session lease, exactly two transcript entries
+and an available outbox projection. The staggered run started workers
+25 ms apart and waited 750 ms after Running. Its wall times include
+that wait.
+
+A single staggered turn with 5 ms added per request took 1.456 s on the
+draft and 1.475 s on the combined implementation. Independent workers
+create the opportunity to share work. The fixture says little about
+total task latency when inference dominates. It makes no model calls.
+
+### Rollout and rollback
+
+Keep reuse off until all active controllers and rollback targets support
+this handoff protocol. Do not stack a second reuse implementation. Test
+both upgrade directions with production binaries and realistic load.
+Stop new admissions, drain old writers, reconcile uncertain writes,
+confirm release or expiry and obtain a fresh fence before resuming.
+A contender running older code cannot request a cooperative handoff.
+For a rollback to such a version, turn reuse off and drain before
+starting it.
+
+In two local runs of the five writer and contender pairings at four
+and 64 writers, plus a repeat of the same-version cases, all 44 barriers
+completed. The 12 same-version takeovers and holds took 161–341 ms
+without voluntary drain. The two-second drain timer fired in all eight
+trials with an original writer and in all 16 rollbacks to older code.
+The slowest original writer case took 23.326 s including the drain.
+All 1,496 writes submitted after the barrier with obsolete authority
+were rejected. Process tests use separate race-enabled Go test binaries
+with the controller manager and store on loopback. A real rolling
+deployment remains a separate gate.
 
 ## What moving the decision into PostgreSQL might buy
 
@@ -417,13 +531,24 @@ go test -run '^$' -bench '^BenchmarkACPControlStore$/^guarded$/^delay=(0s|5ms)$/
 go test -run '^$' -bench '^BenchmarkACPControlStore$/^reference$/^delay=0s$/^tasks=(4|64|256)$' -benchtime=1x -count=3 -timeout=40m ./internal/store/kube
 go test -race -count=1 -run '^TestControllerEpochManagerBoundsMutationRetries$' ./internal/controller
 for sample in 1 2 3; do
-  go test -race -run '^$' -bench '^BenchmarkACPControllerHandoff$' -benchtime=1x -count=1 -timeout=8m ./internal/store/kube || exit 1
+  go test -race -count=1 -run '^TestACPControllerHandoff(UnderLoad|WithReuse)$' -timeout=8m ./internal/store/kube || exit 1
+  go test -race -run '^$' -bench '^BenchmarkACPControllerHandoff(WithReuse)?$' -benchtime=1x -count=1 -timeout=8m ./internal/store/kube || exit 1
 done
+go test -run '^$' -bench '^BenchmarkACPSessionInterlock(Spaced)?$/^reuse=(false|true)$/^delay=(0s|5ms)$/^tasks=(1|4|16)$' -count=1 -benchtime=1x -timeout=8m ./internal/store/kube
 go test -run '^$' -bench '^BenchmarkACP(New)?SessionTurns$/^tasks=(1|4|64|256)$' -benchtime=1x -count=3 -timeout=40m ./internal/store/kube
 for sample in 1 2 3; do
   go test -run '^$' -bench '^BenchmarkACPControlStore$/^guarded$/^delay=0s$/^tasks=(64|256)$' -benchtime=8x -count=1 -timeout=40m ./internal/store/kube
 done
 ```
+
+The session interlock benchmarks compare both settings in this checkout,
+using the native transition methods and the owner name. The spaced
+variant includes the 25 ms stagger and 750 ms pause. The matched-call
+comparison above used a common test driver across revisions. For that
+comparison, omit `OwnerTaskName`, read the attempt before each transition
+and call `TransitionPromptAttemptExecution` with its version and state.
+Keep the session identity and generation on the starting transition.
+Release parked locks before timing and include the final release.
 
 The `reference` fixture gives each worker an independent store and
 answers the epoch RPCs in memory. Record writes still use the real API.
@@ -434,7 +559,9 @@ Run [the request-budget test](../../internal/store/kube/controller_epoch_batch_t
 to check the path without host timing noise. It advances a virtual clock
 by 5 ms per client operation. Four simultaneous starts must retain seven
 complete acquisition and release cycles, use at most 82 calls in total and
-finish within 230 ms. A single original start required 47 calls, including
+finish within 230 ms. With reuse enabled, the four-start test requires
+16 fence requests, at most 70 total calls and at most 170 ms including
+final release. A single original start required 47 calls, including
 28 for the epoch, or 235 ms on the same model. This explains why multiplying
 a simple five-call estimate across the whole lifecycle is misleading.
 
@@ -445,15 +572,18 @@ exercise separate clients, a held status write, cancellation of a group
 leader and a follower, the admission deadline, a same-record retry, name
 and UID collisions, stale ownership, a wrong projection on one member of
 a committed pair and a successful recovery without a second transcript.
-With envtest installed, `TestACPControllerHandoffUnderLoad` runs the same
-four scenarios as the handoff benchmark in the ordinary store suite.
+With envtest installed, `TestACPControllerHandoffUnderLoad` and
+`TestACPControllerHandoffWithReuse` run the same four scenarios as their
+respective benchmarks in the ordinary store suite.
 Check that each benchmark invocation reports both epoch and hold rows
 at four and 64 writers. A failed sub-benchmark invalidates the run even
-if a test runner reports success. The mixed-store experiment runs two
-implementations in one process. No production cluster or rolling upgrade
-was involved.
+if a test runner reports success. The original mixed-store experiment
+runs two implementations in one process. The subsequent crash and
+rollback checks use separate test binaries. No production cluster or
+rolling upgrade was involved.
 
 The changes keep Kubernetes as the authority. The
 [provider design](acp-control-storage.md) and transaction measurement
-inform a separate decision. Do not combine the scheduling changes with
-idle Lease reuse until the same tests pass for both upgrade directions.
+inform a separate decision. Keep reuse off until deployed upgrade and
+rollback tests pass and every potential successor understands the
+handoff protocol.

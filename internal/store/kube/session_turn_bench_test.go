@@ -20,7 +20,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+type turnWorkload struct {
+	cold, hold            bool
+	delay, stagger, pause time.Duration
+}
+
 type turnTiming struct {
+	pause                                                  time.Duration
 	task                                                   corev1alpha1.Task
 	control                                                *store.SessionControl
 	wall, reads, writes, create, lease, open, final, ready time.Duration
@@ -28,19 +34,41 @@ type turnTiming struct {
 }
 
 func BenchmarkACPSessionTurns(b *testing.B) {
-	benchmarkSessionTurns(b, false)
+	benchmarkSessionTurns(b, turnWorkload{})
 }
 
 func BenchmarkACPNewSessionTurns(b *testing.B) {
-	benchmarkSessionTurns(b, true)
+	benchmarkSessionTurns(b, turnWorkload{cold: true})
 }
 
-func benchmarkSessionTurns(b *testing.B, cold bool) {
+func BenchmarkACPSessionInterlock(b *testing.B) {
+	benchmarkSessionInterlock(b, turnWorkload{})
+}
+
+func BenchmarkACPSessionInterlockSpaced(b *testing.B) {
+	benchmarkSessionInterlock(b, turnWorkload{stagger: 25 * time.Millisecond, pause: 750 * time.Millisecond})
+}
+
+func benchmarkSessionInterlock(b *testing.B, scenario turnWorkload) {
+	for _, delay := range []time.Duration{0, 5 * time.Millisecond} {
+		for _, hold := range []bool{false, true} {
+			if !b.Run(fmt.Sprintf("reuse=%t/delay=%s", hold, delay), func(b *testing.B) {
+				work := scenario
+				work.delay, work.hold = delay, hold
+				benchmarkSessionTurns(b, work)
+			}) {
+				b.FailNow()
+			}
+		}
+	}
+}
+
+func benchmarkSessionTurns(b *testing.B, work turnWorkload) {
 	cfg, scheme := startControlStoreTestServer(b)
-	for _, workers := range []int{1, 4, 64, 256} {
-		b.Run(fmt.Sprintf("tasks=%d", workers), func(b *testing.B) {
+	for _, workers := range []int{1, 4, 16, 64, 256} {
+		if !b.Run(fmt.Sprintf("tasks=%d", workers), func(b *testing.B) {
 			counted := *cfg
-			count := new(controlStoreCounts)
+			count := &controlStoreCounts{delay: work.delay}
 			counted.Wrap(func(rt http.RoundTripper) http.RoundTripper { return &controlStoreTransport{rt, count} })
 			api, err := client.New(&counted, client.Options{Scheme: scheme})
 			require.NoError(b, err)
@@ -52,7 +80,7 @@ func benchmarkSessionTurns(b *testing.B, cold bool) {
 			b.Cleanup(func() { require.NoError(b, db.Close()) })
 			backend := sqlitestore.NewStore(db, "")
 			persist := storageclienttest.Client(b, backend)
-			s, err := NewComposite(api, ns.Name, persist, WithAPIReader(api), WithWatchNamespace(ns.Name))
+			s, err := NewComposite(api, ns.Name, persist, WithAPIReader(api), WithWatchNamespace(ns.Name), WithControllerEpochInterlockHold(work.hold))
 			require.NoError(b, err)
 			epoch, err := s.CompareAndSwapControllerEpoch(ctx, store.ControllerEpochCAS{NewEpoch: 1, HolderID: "benchmark", RequestDigest: testDigest("epoch")})
 			require.NoError(b, err)
@@ -62,10 +90,11 @@ func benchmarkSessionTurns(b *testing.B, cold bool) {
 			for i := range turns {
 				name := fmt.Sprintf("task-%d", i)
 				x := &turns[i]
+				x.pause = work.pause
 				x.task = corev1alpha1.Task{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: name}, Spec: corev1alpha1.TaskSpec{Type: corev1alpha1.TaskTypeAgent, Prompt: "benchmark"}}
 				require.NoError(b, api.Create(ctx, &x.task))
 				require.NoError(b, backend.CreateSession(ctx, &store.SessionRecord{Namespace: ns.Name, Name: name, SessionType: "task"}))
-				if !cold {
+				if !work.cold {
 					require.NoError(b, x.createSession(ctx, s, fence))
 				}
 			}
@@ -74,12 +103,14 @@ func benchmarkSessionTurns(b *testing.B, cold bool) {
 			for i := range workers {
 				wg.Go(func() {
 					<-start
+					time.Sleep(time.Duration(i) * work.stagger)
 					for j := range b.N {
 						x := &turns[j*workers+i]
 						x.err = x.run(ctx, s, fence)
 					}
 				})
 			}
+			require.NoError(b, s.ReleaseHeldControllerEpochInterlock(ctx))
 			count.calls.Store(0)
 			count.fenceCalls.Store(0)
 			count.sessionLists.Store(0)
@@ -87,6 +118,7 @@ func benchmarkSessionTurns(b *testing.B, cold bool) {
 			b.ResetTimer()
 			close(start)
 			wg.Wait()
+			require.NoError(b, s.ReleaseHeldControllerEpochInterlock(ctx))
 			b.StopTimer()
 			timedCalls := count.calls.Load()
 			timedFences := count.fenceCalls.Load()
@@ -97,7 +129,7 @@ func benchmarkSessionTurns(b *testing.B, cold bool) {
 				x := &turns[i]
 				require.NoError(b, x.err)
 				stages["total"] = append(stages["total"], x.wall)
-				if cold {
+				if work.cold {
 					stages["create-session"] = append(stages["create-session"], x.create)
 				}
 				stages["reads"] = append(stages["reads"], x.reads)
@@ -124,7 +156,9 @@ func benchmarkSessionTurns(b *testing.B, cold bool) {
 				slices.Sort(values)
 				b.ReportMetric(float64(values[(len(values)*95+99)/100-1])/float64(time.Millisecond), stage+"-p95-ms")
 			}
-		})
+		}) {
+			b.FailNow()
+		}
 	}
 }
 
@@ -198,6 +232,7 @@ func (x *turnTiming) prepare(ctx context.Context, s *Store, fence store.Controll
 		x.writes += time.Since(before)
 		if state == store.PromptExecutionRunning {
 			x.ready = time.Since(start)
+			time.Sleep(x.pause)
 		}
 		if state != store.PromptExecutionSessionStarting {
 			continue

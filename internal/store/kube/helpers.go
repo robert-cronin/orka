@@ -52,6 +52,8 @@ const (
 var dnsDigestEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
 type epochSnapshot struct {
+	writtenAt            time.Time
+	reusable             bool
 	cancel               context.CancelFunc
 	Name                 string
 	Epoch                int64
