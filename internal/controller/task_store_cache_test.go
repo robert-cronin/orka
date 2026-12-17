@@ -233,3 +233,52 @@ func TestRunningParentReadsASettledChildResultOncePerChildVersion(t *testing.T) 
 	require.Equal(t, "(result fetch error)", reconcile()[0].Result, "a child that is being deleted is read on every pass")
 	require.Equal(t, 6, results.gets[settled.Name])
 }
+
+type usageIdentityReads struct {
+	client.Reader
+	namespaces int
+	tasks      int
+}
+
+func (r *usageIdentityReads) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	switch object.(type) {
+	case *corev1.Namespace:
+		r.namespaces++
+	case *corev1alpha1.Task:
+		r.tasks++
+	}
+	return r.Reader.Get(ctx, key, object, options...)
+}
+
+func TestUsageNamespaceIdentityIsReadOncePerTaskAndTheTaskIsVerifiedEveryPass(t *testing.T) {
+	t.Parallel()
+	task := settledTaskForStoreCache()
+	r := newUnitReconciler(newTestScheme(), task, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default", UID: "namespace-uid"}})
+	epochs := &ControllerEpochManager{}
+	r.ControllerEpochManager = epochs
+	backend := setupControllerSQLiteStore(t)
+	r.ExecutionEventStore = backend
+	reads := &usageIdentityReads{Reader: r.Client}
+	r.APIReader = reads
+
+	for range 3 {
+		require.NoError(t, r.retainUsageTask(t.Context(), task))
+	}
+	require.Equal(t, 1, reads.namespaces)
+	require.Equal(t, 3, reads.tasks)
+	data, err := backend.LoadUsage(t.Context(), store.UsageFilter{Namespaces: []string{task.Namespace},
+		From: task.CreationTimestamp.Add(-time.Minute), Until: time.Now().Add(time.Hour), AsOf: time.Now().UTC()})
+	require.NoError(t, err)
+	require.Len(t, data.Tasks, 1)
+	require.Equal(t, "namespace-uid", data.Tasks[0].NamespaceUID)
+
+	other := task.DeepCopy()
+	other.Name, other.UID, other.ResourceVersion = "other", "other-uid", ""
+	require.NoError(t, r.Create(t.Context(), other))
+	require.NoError(t, r.retainUsageTask(t.Context(), other))
+	require.Equal(t, 2, reads.namespaces, "another Task reads the namespace for itself")
+
+	signalStorageChange(epochs)
+	require.NoError(t, r.retainUsageTask(t.Context(), task))
+	require.Equal(t, 3, reads.namespaces, "a storage change drops the kept namespace identity")
+}

@@ -27,12 +27,22 @@ func NamespaceUIDForObject(ctx context.Context, reader client.Reader, object cli
 	if err != nil {
 		return "", err
 	}
-	current := object.DeepCopyObject().(client.Object)
-	if err := reader.Get(ctx, client.ObjectKeyFromObject(object), current); err != nil {
-		return "", fmt.Errorf("verify usage source identity: %w", err)
-	}
-	if object.GetUID() == "" || current.GetUID() != object.GetUID() {
-		return "", fmt.Errorf("usage source identity changed")
+	if err := VerifySourceIdentity(ctx, reader, object); err != nil {
+		return "", err
 	}
 	return uid, nil
+}
+
+func VerifySourceIdentity(ctx context.Context, reader client.Reader, object client.Object) error {
+	if reader == nil {
+		return fmt.Errorf("namespace identity reader is unavailable")
+	}
+	current := object.DeepCopyObject().(client.Object)
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(object), current); err != nil {
+		return fmt.Errorf("verify usage source identity: %w", err)
+	}
+	if object.GetUID() == "" || current.GetUID() != object.GetUID() {
+		return fmt.Errorf("usage source identity changed")
+	}
+	return nil
 }

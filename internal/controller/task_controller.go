@@ -169,6 +169,7 @@ type TaskReconciler struct {
 	MaxConcurrentReconciles               int
 	acpDeletionRetry                      acpDeletionRetryState
 	usageRetained                         taskStoreCache[types.UID, usageTaskRetentionKey]
+	usageNamespaces                       taskStoreCache[types.UID, string]
 	childResults                          taskStoreCache[types.UID, childTaskResultCapture]
 	terminalEventRecorded                 taskStoreCache[terminalLifecycleEventKey, struct{}]
 }
