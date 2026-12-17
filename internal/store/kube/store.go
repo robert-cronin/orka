@@ -65,6 +65,9 @@ type Store struct {
 	sessionRuntimeCleanup store.SessionRuntimeCleanupFunc
 	sessionCleanupLocks   sessionCleanupLockSet
 	epochMutations        *semaphore.Weighted
+	handoff               epochHandoff
+	mutationBatches       epochMutationBatches
+	turnBatches           epochMutationBatches
 }
 
 func NewComposite(kubeClient client.Client, controlNamespace string, persistence SQLitePersistence, options ...Option) (*Store, error) {

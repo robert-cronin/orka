@@ -883,21 +883,20 @@ func (s *Store) syncControllerEpochStatus(
 }
 
 func (s *Store) requireControllerEpoch(ctx context.Context, fence store.ControllerEpochFence) (store.ControllerEpochFence, epochSnapshot, error) {
-	return s.lockControllerEpochMutation(ctx, fence, false)
+	return s.lockControllerEpochMutation(ctx, fence, exclusiveEpochMutation)
 }
 
 func (s *Store) lockControllerEpochMutation(
-	ctx context.Context, fence store.ControllerEpochFence, allowHeld bool,
+	ctx context.Context, fence store.ControllerEpochFence, mode epochMutationMode,
 ) (store.ControllerEpochFence, epochSnapshot, error) {
 	normalized, err := store.NormalizeEpochFence(fence)
 	if err != nil {
 		return store.ControllerEpochFence{}, epochSnapshot{}, err
 	}
-	const localQueueTimeout = 30 * time.Second
 	localSlot := false
 	if s.epochMutations != nil {
-		queueCtx, cancel := context.WithTimeout(ctx, localQueueTimeout)
-		err = s.epochMutations.Acquire(queueCtx, 1)
+		queueCtx, cancel := context.WithTimeout(ctx, epochMutationQueueTimeout)
+		err = s.acquireMutationSlot(queueCtx, mode)
 		cancel()
 		if err != nil {
 			return store.ControllerEpochFence{}, epochSnapshot{}, fmt.Errorf("wait for controller epoch mutation slot: %w", err)
@@ -949,7 +948,7 @@ func (s *Store) lockControllerEpochMutation(
 		if err := validateControllerEpochObjectForLease(object, current, lease.Name); err != nil {
 			return store.ControllerEpochFence{}, epochSnapshot{}, err
 		}
-		if hold := storageRecordFromObject(object).Hold; hold != nil && !allowHeld {
+		if hold := storageRecordFromObject(object).Hold; hold != nil && mode != recoveryEpochMutation {
 			return store.ControllerEpochFence{}, epochSnapshot{}, &store.StorageHoldError{Hold: *hold}
 		}
 		active, expiresAt, err := controllerEpochMutationLock(lease)
@@ -1011,8 +1010,18 @@ func controllerEpochMutationLock(lease *coordinationv1.Lease) (bool, time.Time, 
 }
 
 func (s *Store) releaseControllerEpochMutation(snapshot epochSnapshot) {
+	if batch := snapshot.batch; batch != nil {
+		if snapshot.cancel != nil {
+			snapshot.cancel()
+		}
+		if batch.permits != nil {
+			<-batch.permits
+		}
+		s.leaveMutationBatch(batch)
+		return
+	}
 	if snapshot.LocalMutationSlot && s.epochMutations != nil {
-		defer s.epochMutations.Release(1)
+		defer s.releaseMutationSlot()
 	}
 	if snapshot.MutationToken == "" || snapshot.MutationLease == nil {
 		return
