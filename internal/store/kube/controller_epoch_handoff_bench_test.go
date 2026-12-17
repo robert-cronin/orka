@@ -19,15 +19,40 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-func BenchmarkACPControllerHandoff(b *testing.B) {
+const handoffBudget = 15 * time.Second
+
+func handoffClients(b testing.TB) (client.WithWatch, client.WithWatch) {
+	b.Helper()
 	cfg, scheme := startControlStoreTestServer(b)
 	raw, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	require.NoError(b, err)
 	other, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	require.NoError(b, err)
+	return raw, other
+}
+
+func TestACPControllerHandoffUnderLoad(t *testing.T) {
+	raw, other := handoffClients(t)
 	for _, n := range []int{4, 64} {
 		for _, mode := range []string{"epoch", "hold"} {
-			b.Run(fmt.Sprintf("%s/tasks=%d", mode, n), func(b *testing.B) {
+			t.Run(fmt.Sprintf("%s/tasks=%d", mode, n), func(t *testing.T) {
+				blocked, tries := runHandoffUnderLoad(t, raw, other, mode, n)
+				t.Logf("fenced %d writers in %s after %d calls", n, blocked, tries)
+			})
+		}
+	}
+}
+
+func BenchmarkACPControllerHandoff(parent *testing.B) {
+	raw, other := handoffClients(parent)
+	for _, n := range []int{4, 64} {
+		for _, mode := range []string{"epoch", "hold"} {
+			parent.Run(fmt.Sprintf("%s/tasks=%d", mode, n), func(b *testing.B) {
+				b.Cleanup(func() {
+					if b.Failed() {
+						parent.Fail()
+					}
+				})
 				b.StopTimer()
 				var elapsed time.Duration
 				var attempts int
@@ -44,7 +69,7 @@ func BenchmarkACPControllerHandoff(b *testing.B) {
 	}
 }
 
-func runHandoffUnderLoad(b *testing.B, raw, other client.WithWatch, mode string, n int) (time.Duration, int) {
+func runHandoffUnderLoad(b testing.TB, raw, other client.WithWatch, mode string, n int) (time.Duration, int) {
 	b.Helper()
 	ctx, cancel := context.WithTimeout(b.Context(), 25*time.Second)
 	defer cancel()
@@ -104,12 +129,17 @@ func runHandoffUnderLoad(b *testing.B, raw, other client.WithWatch, mode string,
 	case <-ctx.Done():
 		b.Fatal(ctx.Err())
 	}
-	b.StartTimer()
+	bench, _ := b.(*testing.B)
+	if bench != nil {
+		bench.StartTimer()
+	}
 	begin := time.Now()
-	tries := waitForEpochHandoff(b, ctx, successor, fence, mode, begin)
+	tries := waitForEpochHandoff(b, ctx, successor, epoch, mode, begin)
 	switched.Store(true)
 	blocked := time.Since(begin)
-	b.StopTimer()
+	if bench != nil {
+		bench.StopTimer()
+	}
 	require.Zero(b, inFlight.Load())
 	snapshot := func() map[string]string {
 		list := &corev1alpha1.PromptAttemptList{}
@@ -135,11 +165,13 @@ func runHandoffUnderLoad(b *testing.B, raw, other client.WithWatch, mode string,
 		}
 		require.ErrorIs(b, err, want, "worker %d", i)
 	}
+	require.LessOrEqual(b, blocked, handoffBudget)
 	return blocked, tries
 }
 
-func waitForEpochHandoff(b *testing.B, ctx context.Context, successor *Store, fence store.ControllerEpochFence, mode string, begin time.Time) int {
+func waitForEpochHandoff(b testing.TB, ctx context.Context, successor *Store, epoch *store.ControllerEpoch, mode string, begin time.Time) int {
 	b.Helper()
+	fence := store.ControllerEpochFence{Name: epoch.Name, Epoch: epoch.Epoch, HolderID: epoch.HolderID}
 	var err error
 	change := store.ControllerEpochCAS{ExpectedEpoch: 1, ExpectedVersion: 1, NewEpoch: 2, HolderID: "successor", RequestDigest: testDigest("switch")}
 	tries := 0
@@ -156,12 +188,14 @@ func waitForEpochHandoff(b *testing.B, ctx context.Context, successor *Store, fe
 		if !errors.Is(err, store.ErrConflict) && !errors.Is(err, store.ErrControllerEpochMutationContention) {
 			b.Fatalf("handoff: %v", err)
 		}
-		if time.Since(begin) > 15*time.Second {
-			b.Fatalf("no handoff in 15s: %v", err)
+		if time.Since(begin) > handoffBudget {
+			b.Fatalf("no handoff in %s: %v", handoffBudget, err)
 		}
-		_, readErr := successor.GetControllerEpoch(ctx, fence.Name)
+		observed, readErr := successor.GetControllerEpoch(ctx, fence.Name)
 		require.NoError(b, readErr)
-		time.Sleep(min(time.Duration(tries)*10*time.Millisecond, time.Second))
+		require.Equal(b, epoch, observed)
+		contention := mode == "epoch" && errors.Is(err, store.ErrControllerEpochMutationContention)
+		time.Sleep(store.ControllerEpochCASRetryDelay(tries, contention))
 	}
 	return tries
 }

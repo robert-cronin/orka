@@ -250,9 +250,10 @@ motivated testing this case even though there is no idle reuse here.
 
 In the [handoff benchmark](../../internal/store/kube/controller_epoch_handoff_bench_test.go),
 one client keeps starting new attempts while a second tries to advance
-the epoch or assert a hold. The epoch contender rereads on conflict and
-backs off in 10 ms increments up to one second. Hold requests use the real
-hold path. The old client keeps running until its writes are refused.
+the epoch or assert a hold. The original contender in the tuning trials
+below reread on conflict and backed off in 10 ms increments up to one
+second. Hold requests use the real hold path. The old client keeps
+running until its writes are refused.
 After takeover, the benchmark checks in-flight requests, new writes,
 the old fence, and every attempt's resource version. These are two stores
 using the same code. Mixed binaries still need their own upgrade test.
@@ -278,6 +279,28 @@ refused. No in-flight or subsequently applied old attempt write was
 observed at the barrier. In this run the slowest takeover took 2.63 s and
 the slowest hold 5.89 s. The window improves access for a contender.
 It cannot guarantee a particular latency. No contender depends on a new Lease field.
+
+### Retries under continuous load
+
+In a later run with the original retry schedule, one of twelve trials
+missed the 15-second cutoff with four writers. It never reached the
+post-takeover checks. In a separate trace the writer released its Lease
+for 135 ms without a takeover attempt during that interval. A retry can
+also start too late in a window to finish the reads and update in time.
+
+The controller still rereads after a conflict. When the store reports
+an active mutation and the authoritative predecessor is unchanged, the
+first 32 retries cap the sleep at 40 ms, one third of the writer's 120 ms
+window. This can increase the number of reads during takeover. After
+that initial budget the usual backoff applies even if the writer crashed
+and the Lease has to expire. The three-minute acquisition deadline, CAS
+intent checks, hold path and writer schedule are unchanged.
+
+Three independent race-enabled runs with the revised schedule passed
+all twelve trials. The slowest epoch change took 8.85 s and the slowest
+hold took 1.69 s. All 408 writers were fenced. This is a sample under
+local load. A cooperative drain is still necessary for a predictable
+handoff.
 
 ### Upgrade and rollback
 
@@ -392,7 +415,10 @@ go test -race -count=1 ./internal/store/kube
 go test -count=1 -run '^TestPromptAttemptStepPreservesDispatcherIdentity$' ./internal/controller
 go test -run '^$' -bench '^BenchmarkACPControlStore$/^guarded$/^delay=(0s|5ms)$/^tasks=(4|64|256)$' -benchtime=1x -count=3 -timeout=40m ./internal/store/kube
 go test -run '^$' -bench '^BenchmarkACPControlStore$/^reference$/^delay=0s$/^tasks=(4|64|256)$' -benchtime=1x -count=3 -timeout=40m ./internal/store/kube
-go test -race -run '^$' -bench '^BenchmarkACPControllerHandoff$' -benchtime=1x -count=3 -timeout=8m ./internal/store/kube
+go test -race -count=1 -run '^TestControllerEpochManagerBoundsMutationRetries$' ./internal/controller
+for sample in 1 2 3; do
+  go test -race -run '^$' -bench '^BenchmarkACPControllerHandoff$' -benchtime=1x -count=1 -timeout=8m ./internal/store/kube || exit 1
+done
 go test -run '^$' -bench '^BenchmarkACP(New)?SessionTurns$/^tasks=(1|4|64|256)$' -benchtime=1x -count=3 -timeout=40m ./internal/store/kube
 for sample in 1 2 3; do
   go test -run '^$' -bench '^BenchmarkACPControlStore$/^guarded$/^delay=0s$/^tasks=(64|256)$' -benchtime=8x -count=1 -timeout=40m ./internal/store/kube
@@ -419,9 +445,13 @@ exercise separate clients, a held status write, cancellation of a group
 leader and a follower, the admission deadline, a same-record retry, name
 and UID collisions, stale ownership, a wrong projection on one member of
 a committed pair and a successful recovery without a second transcript.
-The handoff benchmark adds a continuously active writer. The mixed-store
-experiment runs two implementations in one process. No production cluster
-or rolling upgrade was involved.
+With envtest installed, `TestACPControllerHandoffUnderLoad` runs the same
+four scenarios as the handoff benchmark in the ordinary store suite.
+Check that each benchmark invocation reports both epoch and hold rows
+at four and 64 writers. A failed sub-benchmark invalidates the run even
+if a test runner reports success. The mixed-store experiment runs two
+implementations in one process. No production cluster or rolling upgrade
+was involved.
 
 The changes keep Kubernetes as the authority. The
 [provider design](acp-control-storage.md) and transaction measurement

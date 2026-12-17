@@ -14,7 +14,7 @@ import (
 const (
 	epochMutationQueueTimeout = 30 * time.Second
 	epochMutationBurst        = 800 * time.Millisecond
-	epochHandoffWindow        = 120 * time.Millisecond
+	epochHandoffWindow        = store.ControllerEpochHandoffWindow
 	maxEpochMutationBatch     = 256
 	maxConcurrentMutations    = 32
 	epochMutationWorkTimeout  = 20 * time.Second

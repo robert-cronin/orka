@@ -193,7 +193,8 @@ func (s *Store) CompareAndSwapControllerEpoch(ctx context.Context, change store.
 	if active, expiresAt, lockErr := controllerEpochMutationLock(lease); lockErr != nil {
 		return nil, lockErr
 	} else if active && expiresAt.After(time.Now().UTC()) {
-		return nil, store.ConflictErrorf("controller epoch %q has an active control-store mutation until %s", change.Name, expiresAt.Format(time.RFC3339Nano))
+		conflict := store.ConflictErrorf("controller epoch %q has an active control-store mutation until %s", change.Name, expiresAt.Format(time.RFC3339Nano))
+		return nil, fmt.Errorf("%w: %w", store.ErrControllerEpochMutationContention, conflict)
 	}
 	object, err := s.getControllerEpochObject(ctx, change.Name)
 	if errors.Is(err, store.ErrNotFound) {

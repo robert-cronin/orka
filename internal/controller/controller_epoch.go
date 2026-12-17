@@ -18,10 +18,7 @@ import (
 	storagev1 "github.com/orka-agents/orka/pkg/storage/v1"
 )
 
-const (
-	defaultEpochAcquisitionTimeout = 3 * time.Minute
-	defaultEpochCASMaxRetryDelay   = time.Second
-)
+const defaultEpochAcquisitionTimeout = 3 * time.Minute
 
 type ControllerEpochManager struct {
 	Store    store.ControllerEpochStore
@@ -128,10 +125,12 @@ func (m *ControllerEpochManager) Start(ctx context.Context) error {
 		if readErr != nil {
 			return fmt.Errorf("reconcile controller epoch CAS conflict: %w", readErr)
 		}
+		mutationContention := false
 		switch {
 		case controllerEpochMatchesCAS(observed, pending.change):
 			acquired = observed
 		case controllerEpochsEqual(observed, pending.predecessor):
+			mutationContention = errors.Is(casErr, store.ErrControllerEpochMutationContention)
 		case coherentCompetingControllerEpoch(observed, pending):
 			pending, err = newControllerEpochCASIntent(m.Name, m.HolderID, observed)
 			if err != nil {
@@ -145,7 +144,7 @@ func (m *ControllerEpochManager) Start(ctx context.Context) error {
 		if acquired != nil {
 			break
 		}
-		delay := min(time.Duration(attempt+1)*10*time.Millisecond, defaultEpochCASMaxRetryDelay)
+		delay := store.ControllerEpochCASRetryDelay(attempt+1, mutationContention)
 		select {
 		case <-acquisitionCtx.Done():
 			return fmt.Errorf("controller epoch acquisition did not converge: %w; last CAS conflict: %v", acquisitionCtx.Err(), casErr)
