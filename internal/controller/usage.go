@@ -142,7 +142,7 @@ func (r *TaskReconciler) retainUsageTask(ctx context.Context, task *corev1alpha1
 	}
 	snapshot := usageTaskSnapshot(task)
 	signal := r.storeCacheSignal()
-	uid, err := r.usageNamespaceUID(ctx, signal, task)
+	uid, err := usage.NamespaceUIDForObject(ctx, uncachedReader(r.APIReader, r.Client), task)
 	if err != nil {
 		return err
 	}
@@ -162,19 +162,6 @@ func (r *TaskReconciler) retainUsageTask(ctx context.Context, task *corev1alpha1
 		r.usageRetained.store(r.ControllerEpochManager, signal, task.UID, key)
 	}
 	return nil
-}
-
-func (r *TaskReconciler) usageNamespaceUID(ctx context.Context, signal <-chan struct{}, task *corev1alpha1.Task) (string, error) {
-	reader := uncachedReader(r.APIReader, r.Client)
-	if uid, ok := r.usageNamespaces.load(r.ControllerEpochManager, signal, task.UID); ok {
-		return uid, usage.VerifySourceIdentity(ctx, reader, task)
-	}
-	uid, err := usage.NamespaceUIDForObject(ctx, reader, task)
-	if err != nil {
-		return "", err
-	}
-	r.usageNamespaces.store(r.ControllerEpochManager, signal, task.UID, uid)
-	return uid, nil
 }
 
 type taskTokenUsageReader interface {
