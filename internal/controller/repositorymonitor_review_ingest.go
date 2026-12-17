@@ -157,6 +157,15 @@ func (r *RepositoryMonitorReconciler) ingestCompletedRepositoryMonitorReviewTask
 		if item.LastVerdict != repositoryMonitorRunPhaseQueued || strings.TrimSpace(item.LastReviewID) == "" || repositoryMonitorReviewTemporarilyHeld(item.SkipReason) {
 			continue
 		}
+		if item.SkipReason == repositoryMonitorIssueSkipStoppedByCommand {
+			handled, err := r.settleStoppedRepositoryMonitorReview(ctx, monitor, &item)
+			if err != nil {
+				return ingested, needsRequeue, err
+			}
+			ingested = ingested || handled
+			needsRequeue = needsRequeue || !handled
+			continue
+		}
 		var task corev1alpha1.Task
 		err := r.getRepositoryMonitorReviewTask(ctx, types.NamespacedName{Namespace: monitor.Namespace, Name: item.LastReviewID}, &task)
 		if err != nil {
@@ -187,6 +196,34 @@ func (r *RepositoryMonitorReconciler) ingestCompletedRepositoryMonitorReviewTask
 		}
 	}
 	return ingested, needsRequeue, nil
+}
+
+var errRepositoryMonitorStoppedReviewPending = errors.New("stopped review cleanup is pending")
+
+func (r *RepositoryMonitorReconciler) settleStoppedRepositoryMonitorReview(ctx context.Context, monitor *corev1alpha1.RepositoryMonitor, item *store.MonitorItem) (bool, error) {
+	var task corev1alpha1.Task
+	key := types.NamespacedName{Namespace: monitor.Namespace, Name: item.LastReviewID}
+	reader := uncachedReader(r.APIReader, r.Client)
+	err := reader.Get(ctx, key, &task)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	if err == nil && validateRepositoryMonitorReviewTaskItemBinding(&task, monitor, repositoryMonitorPullRequestKind, item.Number) == nil {
+		if !task.Status.Phase.IsTerminal() {
+			return false, nil
+		}
+		settled, err := r.cleanupRepositoryMonitorValidationWithReader(ctx, reader, monitor, &task, &store.ReviewRecord{})
+		if err != nil || !settled {
+			return false, err
+		}
+	}
+	current, err := r.Store.GetMonitorItem(ctx, monitor.Namespace, monitor.Name, item.Kind, item.ItemKey)
+	if err != nil || current == nil || current.SkipReason != repositoryMonitorIssueSkipStoppedByCommand ||
+		current.LastReviewID != item.LastReviewID || current.LastVerdict != repositoryMonitorRunPhaseQueued {
+		return false, err
+	}
+	current.LastVerdict = repositoryMonitorVerdictSkipped
+	return true, r.Store.UpsertMonitorItem(ctx, current)
 }
 
 //nolint:gocyclo // Result validation, verdict downgrades, and durable review recording remain ordered.
@@ -556,6 +593,10 @@ func (r *RepositoryMonitorReconciler) cleanupRepositoryMonitorValidationTask(ctx
 	if r == nil || monitor == nil || reviewTask == nil || record == nil {
 		return true, nil
 	}
+	return r.cleanupRepositoryMonitorValidationWithReader(ctx, r.Client, monitor, reviewTask, record)
+}
+
+func (r *RepositoryMonitorReconciler) cleanupRepositoryMonitorValidationWithReader(ctx context.Context, reader client.Reader, monitor *corev1alpha1.RepositoryMonitor, reviewTask *corev1alpha1.Task, record *store.ReviewRecord) (bool, error) {
 	if !repositoryMonitorValidationCleanupRequired(reviewTask, record) {
 		return true, nil
 	}
@@ -569,9 +610,9 @@ func (r *RepositoryMonitorReconciler) cleanupRepositoryMonitorValidationTask(ctx
 	}
 	validationTask := &corev1alpha1.Task{}
 	key := types.NamespacedName{Namespace: reviewTask.Namespace, Name: validationTaskName}
-	if err := r.Get(ctx, key, validationTask); err != nil {
+	if err := reader.Get(ctx, key, validationTask); err != nil {
 		if apierrors.IsNotFound(err) {
-			if err := r.cleanupOrphanedRepositoryMonitorValidationCommandSecret(ctx, monitor, reviewTask, validationTaskName); err != nil {
+			if err := r.cleanupOrphanedRepositoryMonitorValidationCommandSecret(ctx, reader, monitor, reviewTask, validationTaskName); err != nil {
 				return false, err
 			}
 			return true, nil
@@ -579,7 +620,7 @@ func (r *RepositoryMonitorReconciler) cleanupRepositoryMonitorValidationTask(ctx
 		return false, err
 	}
 	if err := validateRepositoryMonitorValidationCleanupIdentity(monitor, reviewTask, validationTask); err != nil {
-		if cleanupErr := r.cleanupOrphanedRepositoryMonitorValidationCommandSecret(ctx, monitor, reviewTask, validationTaskName); cleanupErr != nil {
+		if cleanupErr := r.cleanupOrphanedRepositoryMonitorValidationCommandSecret(ctx, reader, monitor, reviewTask, validationTaskName); cleanupErr != nil {
 			return false, cleanupErr
 		}
 		return true, nil
@@ -592,7 +633,7 @@ func (r *RepositoryMonitorReconciler) cleanupRepositoryMonitorValidationTask(ctx
 		return true, nil
 	}
 	if !validationTask.DeletionTimestamp.IsZero() {
-		if err := r.cleanupRepositoryMonitorValidationCommandSecret(ctx, reviewTask, validationTask, binding); err != nil {
+		if err := r.cleanupRepositoryMonitorValidationCommandSecret(ctx, reader, reviewTask, validationTask, binding); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -600,7 +641,7 @@ func (r *RepositoryMonitorReconciler) cleanupRepositoryMonitorValidationTask(ctx
 	if !validationTask.Status.Phase.IsTerminal() {
 		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			current := &corev1alpha1.Task{}
-			if err := r.Get(ctx, key, current); err != nil {
+			if err := reader.Get(ctx, key, current); err != nil {
 				if apierrors.IsNotFound(err) {
 					return nil
 				}
@@ -618,7 +659,7 @@ func (r *RepositoryMonitorReconciler) cleanupRepositoryMonitorValidationTask(ctx
 		}
 		return false, nil
 	}
-	if err := r.cleanupRepositoryMonitorValidationCommandSecret(ctx, reviewTask, validationTask, binding); err != nil {
+	if err := r.cleanupRepositoryMonitorValidationCommandSecret(ctx, reader, reviewTask, validationTask, binding); err != nil {
 		return false, err
 	}
 	if err := r.Delete(ctx, validationTask); err != nil && !apierrors.IsNotFound(err) {
@@ -646,13 +687,13 @@ func (r *RepositoryMonitorReconciler) repositoryMonitorValidationCleanupBinding(
 	return binding, nil
 }
 
-func (r *RepositoryMonitorReconciler) cleanupRepositoryMonitorValidationCommandSecret(ctx context.Context, reviewTask, validationTask *corev1alpha1.Task, binding *tools.RepositoryValidationCommandBinding) error {
+func (r *RepositoryMonitorReconciler) cleanupRepositoryMonitorValidationCommandSecret(ctx context.Context, reader client.Reader, reviewTask, validationTask *corev1alpha1.Task, binding *tools.RepositoryValidationCommandBinding) error {
 	commandSecret := &corev1.Secret{}
 	secretKey := types.NamespacedName{
 		Namespace: validationTask.Namespace,
 		Name:      tools.RepositoryValidationCommandSecretName(validationTask.Name),
 	}
-	if err := r.Get(ctx, secretKey, commandSecret); err != nil {
+	if err := reader.Get(ctx, secretKey, commandSecret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
@@ -674,13 +715,13 @@ func repositoryMonitorValidationCleanupRequired(reviewTask *corev1alpha1.Task, r
 			strings.TrimSpace(reviewTask.Annotations[labels.AnnotationRepositoryValidationImage]) != "")
 }
 
-func (r *RepositoryMonitorReconciler) cleanupOrphanedRepositoryMonitorValidationCommandSecret(ctx context.Context, monitor *corev1alpha1.RepositoryMonitor, reviewTask *corev1alpha1.Task, validationTaskName string) error {
+func (r *RepositoryMonitorReconciler) cleanupOrphanedRepositoryMonitorValidationCommandSecret(ctx context.Context, reader client.Reader, monitor *corev1alpha1.RepositoryMonitor, reviewTask *corev1alpha1.Task, validationTaskName string) error {
 	commandSecret := &corev1.Secret{}
 	secretKey := types.NamespacedName{
 		Namespace: reviewTask.Namespace,
 		Name:      tools.RepositoryValidationCommandSecretName(validationTaskName),
 	}
-	if err := r.Get(ctx, secretKey, commandSecret); err != nil {
+	if err := reader.Get(ctx, secretKey, commandSecret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
