@@ -16,6 +16,7 @@ import {
   type Story,
 } from '../data/tasks'
 import { currentRuntimePool } from '../data/runtimes'
+import { queryTaskList } from '../task-list-query'
 import { SESSION_FIXTURES, sessionExecutionControl } from '../data/sessions'
 import { api, apiError, DEMO_NAMESPACE, digest, inDemoNamespace, list, noContent, notFound, NOW, query, sseFrame, taskUID, uid, isDNSLabel } from '../shared'
 import { AGENTS, REPOS, TASKS, type AgentKey, type DemoTaskSeed, type RepoKey } from '../world'
@@ -1066,10 +1067,14 @@ export const taskHandlers: RequestHandler[] = [
   }),
 
   http.get(api('/tasks'), ({ request }) => {
-    if (!inDemoNamespace(request)) return list([])
-    advanceAll()
+    const visible = inDemoNamespace(request)
+    if (visible) advanceAll()
     const now = Date.now()
-    return list([...tasks.values()].sort((a, b) => a.name.localeCompare(b.name)).map((rec) => toTask(rec, now)))
+    const result = queryTaskList(
+      visible ? [...tasks.values()].map((rec) => toTask(rec, now)) : [],
+      new URL(request.url).searchParams,
+    )
+    return result.status === 200 ? HttpResponse.json(result.body) : apiError(result.status, result.message)
   }),
 
   http.post(api('/tasks'), async ({ request }) => {
