@@ -22,6 +22,19 @@ func (c *taskStoreCache[K, V]) contains(epochs *ControllerEpochManager, observed
 	return ok && existing == value
 }
 
+func (c *taskStoreCache[K, V]) load(epochs *ControllerEpochManager, observed <-chan struct{}, key K) (V, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current := epochs.StorageChanged()
+	c.syncLocked(current)
+	if observed != current {
+		var none V
+		return none, false
+	}
+	value, ok := c.entries[key]
+	return value, ok
+}
+
 func (c *taskStoreCache[K, V]) store(epochs *ControllerEpochManager, observed <-chan struct{}, key K, value V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

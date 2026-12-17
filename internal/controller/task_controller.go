@@ -169,6 +169,7 @@ type TaskReconciler struct {
 	MaxConcurrentReconciles               int
 	acpDeletionRetry                      acpDeletionRetryState
 	usageRetained                         taskStoreCache[types.UID, usageTaskRetentionKey]
+	childResults                          taskStoreCache[types.UID, childTaskResultCapture]
 	terminalEventRecorded                 taskStoreCache[terminalLifecycleEventKey, struct{}]
 }
 
@@ -2038,6 +2039,36 @@ func (r *TaskReconciler) createTaskJob(ctx context.Context, task *corev1alpha1.T
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }
 
+type childTaskResultCapture struct {
+	resourceVersion string
+	result          string
+}
+
+func (r *TaskReconciler) childTaskResult(ctx context.Context, child *corev1alpha1.Task) string {
+	signal := r.storeCacheSignal()
+	settled := child.Status.Phase.IsTerminal() && child.DeletionTimestamp.IsZero() && child.UID != "" && child.ResourceVersion != ""
+	if settled {
+		captured, ok := r.childResults.load(r.ControllerEpochManager, signal, child.UID)
+		if ok && captured.resourceVersion == child.ResourceVersion {
+			return captured.result
+		}
+	}
+	raw, err := r.ResultStore.GetResult(ctx, child.Namespace, child.Name)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "failed to get child task result", "child", child.Name)
+		return "(result fetch error)"
+	}
+	result := string(raw)
+	if len(result) > 4096 {
+		result = result[:4096] + "\n[truncated]"
+	}
+	if settled {
+		r.childResults.store(r.ControllerEpochManager, signal, child.UID,
+			childTaskResultCapture{resourceVersion: child.ResourceVersion, result: result})
+	}
+	return result
+}
+
 func (r *TaskReconciler) handleRunning(ctx context.Context, task *corev1alpha1.Task) (ctrl.Result, error) { //nolint:gocyclo
 	log := logf.FromContext(ctx)
 
@@ -2113,16 +2144,7 @@ func (r *TaskReconciler) handleRunning(ctx context.Context, task *corev1alpha1.T
 					cs.Agent = child.Spec.AgentRef.Name
 				}
 				if child.Status.ResultRef != nil && child.Status.ResultRef.Available && r.ResultStore != nil {
-					result, err := r.ResultStore.GetResult(ctx, child.Namespace, child.Name)
-					if err != nil {
-						log.Error(err, "failed to get child task result", "child", child.Name)
-						cs.Result = "(result fetch error)"
-					} else {
-						cs.Result = string(result)
-						if len(cs.Result) > 4096 {
-							cs.Result = cs.Result[:4096] + "\n[truncated]"
-						}
-					}
+					cs.Result = r.childTaskResult(ctx, &child)
 				}
 				childStatuses = append(childStatuses, cs)
 			}
