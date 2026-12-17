@@ -390,6 +390,7 @@ func (r *TaskReconciler) admitNewTask(ctx context.Context, req ctrl.Request, tas
 }
 
 func (r *TaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx = withValidatedAgentExecutionSnapshotPass(ctx)
 	log := logf.FromContext(ctx)
 
 	task := &corev1alpha1.Task{}
