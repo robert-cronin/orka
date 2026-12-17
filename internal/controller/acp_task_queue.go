@@ -1321,6 +1321,9 @@ func validateACPWorkspacePreflight(task *corev1alpha1.Task) error {
 			return fmt.Errorf("workspace.mergeSHA requires a same-repository root write workspace and distinct head and base branches")
 		}
 	}
+	if err := validatePublicationCheck(task); err != nil {
+		return err
+	}
 	if err := validateTaskPullRequestText(task); err != nil {
 		return err
 	}
@@ -1362,7 +1365,7 @@ func validateACPWorkspacePreflight(task *corev1alpha1.Task) error {
 			return fmt.Errorf("publicationRepository requires write workspace intent")
 		case workspace.PublicationReadCredentialRef != nil:
 			return fmt.Errorf("publicationReadCredentialRef requires write workspace intent")
-		case workspace.PublicationCredentialRef != nil:
+		case workspace.PublicationWriteCredential() != nil:
 			return fmt.Errorf("publicationCredentialRef requires write workspace intent")
 		case workspace.ForgeCredentialRef != nil:
 			return fmt.Errorf("forgeCredentialRef requires write workspace intent")
@@ -1378,7 +1381,7 @@ func validateACPWorkspacePreflight(task *corev1alpha1.Task) error {
 		}
 		return nil
 	}
-	if workspace.PublicationCredentialRef == nil || strings.TrimSpace(workspace.PublicationCredentialRef.Name) == "" {
+	if workspace.PublicationWriteCredential() == nil || strings.TrimSpace(workspace.PublicationWriteCredential().Name) == "" {
 		return fmt.Errorf("write workspace intent requires publicationCredentialRef before prompt execution")
 	}
 	if strings.TrimSpace(workspace.GitRepo) == "" {
@@ -1411,6 +1414,9 @@ func (r *TaskReconciler) unavailableACPPublicationCapability(ctx context.Context
 	current := workspaceBaseMerge(live.Spec.Workspace)
 	if (current == nil) != (merge == nil) || merge != nil && *merge != *current {
 		return "workspace.mergeSHA differs from the frozen Task"
+	}
+	if !reflect.DeepEqual(publicationValidation(frozen), publicationValidation(live)) {
+		return "workspace.publication.validation differs from the frozen Task"
 	}
 	spec := publicationComment(frozen)
 	if !reflect.DeepEqual(spec, publicationComment(live)) {
