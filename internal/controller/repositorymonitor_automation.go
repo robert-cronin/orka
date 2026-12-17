@@ -17,7 +17,10 @@ const repositoryMonitorControllerPolicySource = "controller_policy"
 
 const repositoryMonitorWorkflowPollInterval = 30 * time.Second
 
-const repositoryMonitorRunTriggerWorkflow = "workflow"
+const (
+	repositoryMonitorRunTriggerWorkflow  = "workflow"
+	repositoryMonitorExhaustiveRunPrefix = "exhaustive-"
+)
 
 const repositoryMonitorEventRepairRefused = "repair_refused"
 
@@ -294,7 +297,7 @@ func (r *RepositoryMonitorReconciler) queueRepositoryMonitorExhaustivePass(ctx c
 	if repositoryMonitorSuspended(monitor) || repositoryMonitorManagedWorkflow(monitor) {
 		return nil
 	}
-	id := "exhaustive-" + repositoryMonitorShortHash(monitor.Namespace+"/"+monitor.Name+"|"+record.ID)
+	id := repositoryMonitorExhaustiveRunPrefix + repositoryMonitorShortHash(monitor.Namespace+"/"+monitor.Name+"|"+record.ID)
 	run := &store.MonitorRun{ID: id, MonitorNamespace: monitor.Namespace, MonitorName: monitor.Name, Trigger: repositoryMonitorRunTriggerWorkflow, TargetKind: repositoryMonitorPullRequestKind, TargetNumber: record.Number, TargetSHA: record.HeadSHA, Phase: repositoryMonitorRunPhaseQueued, StartedAt: time.Now()}
 	if err := r.Store.CreateMonitorRun(ctx, run); err != nil && !errors.Is(err, store.ErrConflict) {
 		return err
