@@ -1049,7 +1049,9 @@ function attentionResponse(items: AttentionItem[], limit: number, monitors: Atte
 }
 
 function attentionLimit(request: Request): number {
-  const limit = Number(new URL(request.url).searchParams.get('limit') ?? 50)
+  const params = new URL(request.url).searchParams
+  if (params.get('board') === 'true') return 2000
+  const limit = Number(params.get('limit') ?? 50)
   return Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 50
 }
 
