@@ -233,7 +233,7 @@ func (r *TaskReconciler) queueACPRuntimeTask(ctx context.Context, task *corev1al
 		}
 	}
 	attempt, err = r.DurableControlStore.CreatePromptAttempt(ctx, &store.PromptAttempt{
-		ID: attemptID, Key: key, RequestDigest: requestDigest,
+		ID: attemptID, Key: key, OwnerTaskName: task.Name, RequestDigest: requestDigest,
 		BindingDigest: bound.binding.BindingDigest, SnapshotDigest: bound.snapshot.Digest,
 		CredentialBindings: credentialBindings,
 		ExecutionState:     store.PromptExecutionQueued, DeliveryState: store.PromptDeliveryNotRequested, CreatedAt: queuedAt,
@@ -1528,7 +1528,7 @@ func (r *TaskReconciler) ensureACPRuntimePoolDemand(
 		}
 
 		capacity := r.acpRuntimePoolCapacity()
-		labels := map[string]string{
+		poolLabels := map[string]string{
 			acpRuntimePoolLabel: booleanTrueValue, acpRuntimeTrustLabel: namespace,
 			acpRuntimeProfileLabel: strings.TrimPrefix(string(plan.Digest), "sha256:")[:16],
 		}
@@ -1536,9 +1536,9 @@ func (r *TaskReconciler) ensureACPRuntimePoolDemand(
 		var executionWorkspace *corev1alpha1.RuntimePoolExecutionWorkspaceSpec
 		if plan.Workspace != nil {
 			capacity = &corev1alpha1.RuntimePoolCapacitySpec{MaxResidentSessions: 1, MaxRunningPrompts: 1}
-			labels[acpRuntimeWorkspaceProviderLabel] = string(plan.Workspace.Provider)
+			poolLabels[acpRuntimeWorkspaceProviderLabel] = string(plan.Workspace.Provider)
 			if workspaceName != "" {
-				labels[acpExecutionWorkspaceLinkLabel] = workspaceName
+				poolLabels[acpExecutionWorkspaceLinkLabel] = workspaceName
 				if workspaceUID != "" {
 					annotations[acpExecutionWorkspaceUIDAnnotation] = workspaceUID
 				}
@@ -1562,7 +1562,7 @@ func (r *TaskReconciler) ensureACPRuntimePoolDemand(
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: namespace, Name: plan.PoolName,
 				Annotations: annotations,
-				Labels:      labels,
+				Labels:      poolLabels,
 			},
 			Spec: corev1alpha1.RuntimePoolSpec{
 				TrustDomain:             corev1alpha1.RuntimePoolTrustDomain{Namespace: namespace, Identity: "namespace:" + namespace},

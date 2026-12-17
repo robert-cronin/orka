@@ -280,6 +280,26 @@ func (d *ACPDispatcher) dispatchOnce(ctx context.Context) error {
 	return d.dispatchScan(ctx, true)
 }
 
+func selectACPDispatchCandidates(tasks []corev1alpha1.Task) []*corev1alpha1.Task {
+	queued := make([]*corev1alpha1.Task, 0)
+	for i := range tasks {
+		task := &tasks[i]
+		execution := task.Status.Execution
+		if !taskDispatchableByACP(task) || execution == nil {
+			continue
+		}
+		if execution.State != corev1alpha1.TaskExecutionStateQueued && execution.State != corev1alpha1.TaskExecutionStateReserved {
+			continue
+		}
+		hasPool := strings.TrimSpace(execution.RuntimePoolName) != ""
+		hasExternal := strings.TrimSpace(execution.AgentRuntimeName) != ""
+		if hasPool != hasExternal {
+			queued = append(queued, task)
+		}
+	}
+	return queued
+}
+
 func (d *ACPDispatcher) dispatchScan(ctx context.Context, retirePools bool) error {
 	timer := newACPDispatchScanTimer(time.Now, retirePools)
 	if woken := d.wokenAt.Swap(0); woken > 0 {
@@ -300,18 +320,7 @@ func (d *ACPDispatcher) dispatchScan(ctx context.Context, retirePools bool) erro
 		return err
 	}
 	timer.mark("deliveryRecoveries")
-	queued := make([]*corev1alpha1.Task, 0)
-	for i := range tasks.Items {
-		task := &tasks.Items[i]
-		hasPool := task.Status.Execution != nil && strings.TrimSpace(task.Status.Execution.RuntimePoolName) != ""
-		hasExternal := task.Status.Execution != nil && strings.TrimSpace(task.Status.Execution.AgentRuntimeName) != ""
-		if !taskDispatchableByACP(task) || task.Status.Execution == nil ||
-			(task.Status.Execution.State != corev1alpha1.TaskExecutionStateQueued && task.Status.Execution.State != corev1alpha1.TaskExecutionStateReserved) ||
-			hasPool == hasExternal {
-			continue
-		}
-		queued = append(queued, task)
-	}
+	queued := selectACPDispatchCandidates(tasks.Items)
 	fence, err := d.Epochs.CurrentFence(ctx)
 	if err != nil {
 		return err
@@ -2243,20 +2252,24 @@ func (d *ACPDispatcher) executeReservedTask(ctx context.Context, task *corev1alp
 				assistantOrderSequence = lastAssistantUpdate.Identity.Sequence
 			}
 		}
-		return journalState.AppendBufferedStreamsIfNew(
+		if err := journalState.AppendBufferedStreamsIfNew(
 			ctx, assistantEvent, assistantOrderSequence, transcript, contentOmitted,
-		)
+		); err != nil {
+			return err
+		}
+		_, _, err := journalState.AppendTerminalUsageIfNew(ctx, *terminal)
+		return err
 	}
 	if terminal.Type != harnessv2.EventCompleted {
 		persistableAssistant, assistantContentOmitted := assistantTranscriptForPersistence(
 			assistant.String(), assistantOverflow,
 		)
 		if err := flushTerminalOutput(persistableAssistant, assistantContentOmitted); err != nil {
-			logf.FromContext(ctx).Error(err, "persist terminal ACP buffered streams", "namespace", task.Namespace, "task", task.Name)
+			logf.FromContext(ctx).Error(err, "persist terminal ACP output and usage", "namespace", task.Namespace, "task", task.Name)
 			return recordACPPromptOutcomeIfSettled(
 				ctx, promptTrace, acpPromptOutcomeFailed,
 				d.failPromptForExecutionEventPersistence(
-					ctx, task, attemptID, fence, "terminal buffered stream persistence failed",
+					ctx, task, attemptID, fence, "terminal output or usage persistence failed",
 				),
 			)
 		}
@@ -2306,15 +2319,9 @@ func (d *ACPDispatcher) executeReservedTask(ctx context.Context, task *corev1alp
 		return err
 	}
 	if err := flushTerminalOutput(persistableAssistant, assistantContentOmitted); err != nil {
-		logf.FromContext(ctx).Error(err, "persist terminal ACP buffered streams", "namespace", task.Namespace, "task", task.Name)
+		logf.FromContext(ctx).Error(err, "persist terminal ACP output and usage", "namespace", task.Namespace, "task", task.Name)
 		return d.failPromptForExecutionEventPersistence(
-			ctx, task, attemptID, fence, "terminal buffered stream persistence failed",
-		)
-	}
-	if _, _, err := journalState.AppendTerminalUsageIfNew(ctx, *terminal); err != nil {
-		logf.FromContext(ctx).Error(err, "persist terminal ACP usage", "namespace", task.Namespace, "task", task.Name)
-		return d.failPromptForExecutionEventPersistence(
-			ctx, task, attemptID, fence, "terminal usage persistence failed",
+			ctx, task, attemptID, fence, "terminal output or usage persistence failed",
 		)
 	}
 	if err := d.persistTaskResult(ctx, task, []byte(resultText)); err != nil {
@@ -4673,31 +4680,13 @@ type attemptRuntimeBinding struct {
 }
 
 func (d *ACPDispatcher) transitionAttempt(ctx context.Context, id string, fence store.ControllerEpochFence, from, to store.PromptExecutionState, operation string, binding *attemptRuntimeBinding) error {
-	attempt, err := d.Store.GetPromptAttempt(ctx, id)
-	if err != nil {
-		return err
-	}
-	if attempt.ExecutionState == to {
-		return nil
-	}
-	if attempt.ExecutionState != from {
-		return fmt.Errorf("prompt attempt %s state is %s, want %s", id, attempt.ExecutionState, from)
-	}
-	digest, err := acpDomainDigest("attempt-transition", map[string]any{"id": id, transitionFromField: from, "to": to, operationField: operation, versionField: attempt.Version})
-	if err != nil {
-		return err
-	}
-	transition := store.PromptAttemptExecutionTransition{
-		ID: id, Fence: fence, ExpectedVersion: attempt.Version, ExpectedState: from, NewState: to,
-		OperationID: operation + "-" + strconv.FormatInt(attempt.Version, 10), OperationDigest: digest, UpdatedAt: time.Now().UTC(),
-	}
+	step := store.PromptAttemptExecutionStep{ID: id, Fence: fence, From: from, To: to, Operation: operation}
 	if binding != nil {
-		transition.RuntimeInstanceID = binding.RuntimeInstanceID
-		transition.SessionUID = binding.SessionUID
-		transition.SessionLeaseGeneration = binding.SessionGeneration
+		step.RuntimeInstanceID = binding.RuntimeInstanceID
+		step.SessionUID = binding.SessionUID
+		step.SessionLeaseGeneration = binding.SessionGeneration
 	}
-	_, err = d.Store.TransitionPromptAttemptExecution(ctx, transition)
-	return err
+	return step.Apply(ctx, d.Store)
 }
 
 func acpPromptResultDigest(result []byte) string {

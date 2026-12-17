@@ -22,6 +22,27 @@ import (
 	"github.com/orka-agents/orka/internal/labels"
 )
 
+func TestACPDispatcherSelectsQueuedAndReservedTargets(t *testing.T) {
+	now := time.Now().UTC()
+	items := make([]corev1alpha1.Task, 7)
+	for i := range items {
+		items[i] = *pickupLoadBulkTask(fmt.Sprintf("task-%d", i), corev1alpha1.TaskExecutionStateQueued, "", now)
+	}
+	items[0].Status.Execution = nil
+	items[1].Status.AgentExecutionBinding = nil
+	items[2].Status.Execution.State = corev1alpha1.TaskExecutionStateRunning
+	items[3].Status.Execution.AgentRuntimeName = "  "
+	items[4].Status.Execution.RuntimePoolName = " "
+	items[5].Status.Execution.AgentRuntimeName = "also-external"
+	items[6].Status.Execution.State = corev1alpha1.TaskExecutionStateReserved
+	items[6].Status.Execution.RuntimePoolName = ""
+	items[6].Status.Execution.AgentRuntimeName = "external"
+	got := selectACPDispatchCandidates(items)
+	if len(got) != 2 || got[0] != &items[3] || got[1] != &items[6] {
+		t.Fatal("expected the original queued pool task and reserved external task in scan order")
+	}
+}
+
 func TestACPDispatcherQueuedTaskSettlementPredicate(t *testing.T) {
 	now := time.Now().UTC()
 	deleted := metav1.NewTime(now)
@@ -457,6 +478,15 @@ func TestACPDispatcherRechecksQueuedAttempts(t *testing.T) {
 			if cost, _ := fixture.scan(t, ctx); cost.promptAttemptGets != want {
 				t.Fatalf("scan: %s, want %d attempt reads", cost, want)
 			}
+		}
+	})
+
+	t.Run("warmup finishes after scheduled rechecks", func(t *testing.T) {
+		ctx, fixture := newFixture(t, acpQueuedAttemptRechecksPerScan+10)
+		age(fixture)
+		fixture.settle(t, ctx)
+		if steady, _ := fixture.scan(t, ctx); steady.promptAttemptGets != 0 {
+			t.Fatalf("warmup left scheduled attempt reads in the steady scan: %s", steady)
 		}
 	})
 
