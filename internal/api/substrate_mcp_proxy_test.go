@@ -330,7 +330,7 @@ func contextTokenProxyApp(f *substrateMCPProxyFixture, cfg ContextTokenAuthoriza
 func TestSubstrateMCPProxyIdentityAndContextTokenScopes(t *testing.T) {
 	enforce := ContextTokenAuthorizationConfig{
 		Mode: ContextTokenAuthorizationModeEnforce, ToolUseScopes: []string{"tools:use"},
-		SecretCredentialReadScopeList: []string{"secrets:credentials"},
+		SecretCredentialReadScopes: []string{"secrets:credentials"},
 	}
 	token := func(scopes []string, transactionContext map[string]any) *UserInfo {
 		return &UserInfo{AuthType: AuthTypeContextToken, Namespace: "default", ContextToken: &ContextToken{Scopes: scopes, TransactionContext: transactionContext}}
@@ -385,7 +385,7 @@ func TestSubstrateMCPProxyAuthorizesEgressCredentials(t *testing.T) {
 	}
 	enforce := ContextTokenAuthorizationConfig{
 		Mode: ContextTokenAuthorizationModeEnforce, ToolUseScopes: []string{"tools:use"},
-		SecretCredentialReadScopeList: []string{"secrets:credentials"},
+		SecretCredentialReadScopes: []string{"secrets:credentials"},
 	}
 	token := func(scopes []string, transactionContext map[string]any) *UserInfo {
 		return &UserInfo{AuthType: AuthTypeContextToken, Namespace: "default", ContextToken: &ContextToken{Scopes: scopes, TransactionContext: transactionContext}}
@@ -534,7 +534,7 @@ func TestSubstrateMCPProxyTokenLimitedToAToolCannotCallAnotherCallable(t *testin
 	f := newSubstrateMCPProxyFixture(t)
 	app := contextTokenProxyApp(f, ContextTokenAuthorizationConfig{
 		Mode: ContextTokenAuthorizationModeEnforce, ToolUseScopes: []string{"tools:use"},
-		SecretCredentialReadScopeList: []string{"secrets:credentials"},
+		SecretCredentialReadScopes: []string{"secrets:credentials"},
 	}, &UserInfo{AuthType: AuthTypeContextToken, Namespace: "default", ContextToken: &ContextToken{
 		Scopes:             []string{"tools:use", "secrets:credentials"},
 		TransactionContext: map[string]any{"allowedTools": []any{"lookup"}, "secret": "mcp-auth"},
