@@ -258,7 +258,6 @@ var blockedNamespaces = map[string]bool{
 	"kube-public": true,
 }
 
-//nolint:gocyclo // Auth, provider setup, JSON/SSE streaming, cancellation, and Session fencing share one request boundary.
 func (ch *ChatHandler) HandleChat(c fiber.Ctx) error {
 	var req ChatRequest
 	if err := c.Bind().JSON(&req); err != nil {

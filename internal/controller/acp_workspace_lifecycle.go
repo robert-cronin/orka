@@ -72,7 +72,6 @@ func acpClassWorkspaceName(task *corev1alpha1.Task, binding *ACPRuntimeWorkspace
 	return workspaceprovider.WorkspaceName(acpWorkspaceNamePrefix, identity)
 }
 
-//nolint:gocyclo // Materialization, fail-closed adoption, and attachment stay auditable together.
 func (r *TaskReconciler) ensureACPClassWorkspace(
 	ctx context.Context,
 	task *corev1alpha1.Task,

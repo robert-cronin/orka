@@ -1815,7 +1815,6 @@ func workspaceDeltaContainsSessionCredential(artifact []byte, state *sessionStat
 	return false
 }
 
-//nolint:gocyclo // Workspace validation keeps security invariants in one auditable boundary.
 func (s *Server) handleWorkspaceDelta(w http.ResponseWriter, r *http.Request) {
 	var request harnessv2.CreateWorkspaceDeltaRequest
 	if !s.decodeAuthenticatedJSON(w, r, &request) {

@@ -80,7 +80,6 @@ type acpQueueAttempt struct {
 	queuedAt      time.Time
 }
 
-//nolint:gocyclo // ACP queueing keeps durable planning, recovery, and binding gates auditable together.
 func (r *TaskReconciler) queueACPRuntimeTask(ctx context.Context, task *corev1alpha1.Task, _ *corev1alpha1.Agent) (ctrl.Result, error) {
 	if task == nil || task.Status.AgentExecutionBinding == nil {
 		return ctrl.Result{}, errors.New("immutable v2 execution binding is required before ACP queueing")
@@ -1660,7 +1659,6 @@ type acpPoolDemandWorkspace struct {
 	requiredFeatures []workspacev1alpha1.ExecutionWorkspaceFeature
 }
 
-//nolint:gocyclo // Pool creation, immutable identity checks, and activation form one optimistic state transition.
 func (r *TaskReconciler) ensureACPRuntimePoolDemand(
 	ctx context.Context,
 	namespace string,

@@ -306,7 +306,6 @@ func configureCreatedAgentRuntime(agent *corev1alpha1.Agent, runtimeArgs *Runtim
 	agent.Spec.SecretRef = nil
 }
 
-//nolint:gocyclo // Keep Agent construction and coordination-policy validation in one flow.
 func (t *CreateAgentTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	a, runtimeType, err := parseCreateAgentArgs(args)
 	if err != nil {

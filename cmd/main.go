@@ -270,7 +270,6 @@ func validateSubstrateStartupConfig(mcpToolsEnabled bool, cfg controller.Substra
 	return nil
 }
 
-// nolint:gocyclo
 func main() {
 	options := &controllerOptions{}
 	options.register(flag.CommandLine)

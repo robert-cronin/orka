@@ -1994,7 +1994,6 @@ func (d *ACPDispatcher) reconcileRecoveredTaskScopedRuntimeSession(
 	return d.reconcileRecoveredRuntimeSession(ctx, task, taskUID, deleteAfterSettlement, nil)
 }
 
-//nolint:gocyclo // Recovery keeps exact runtime-state and fence cleanup decisions in one fail-closed boundary.
 func (d *ACPDispatcher) reconcileRecoveredRuntimeSession(
 	ctx context.Context,
 	task *corev1alpha1.Task,

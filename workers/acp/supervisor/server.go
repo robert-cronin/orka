@@ -791,7 +791,6 @@ func (s *Server) handleDrain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, response)
 }
 
-//nolint:gocyclo // Session admission keeps authentication, request validation, and replay handling together.
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	var request harnessv2.CreateRuntimeSessionRequest
 	if !s.decodeAuthenticatedCreateJSON(w, r, &request) {

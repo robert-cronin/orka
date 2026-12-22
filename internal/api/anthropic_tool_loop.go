@@ -693,7 +693,6 @@ func addResponsesToolLoopUsage(total, resp *llm.CompletionResponse) *llm.Complet
 	return &result
 }
 
-//nolint:gocyclo // Tool calls, observer events, and stop conditions form one turn loop.
 func runToolLoopWithObserver(
 	ctx context.Context,
 	provider llm.Provider,

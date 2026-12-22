@@ -159,7 +159,6 @@ func (t *WaitForTasksTool) resolveTimeout(toolCtx *ToolContext, requested string
 	return timeout, nil
 }
 
-//nolint:gocyclo // Task observation, timeout, cancellation, and result assembly share one wait loop.
 func (t *WaitForTasksTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var waitArgs WaitForTasksArgs
 	if err := json.Unmarshal(args, &waitArgs); err != nil {

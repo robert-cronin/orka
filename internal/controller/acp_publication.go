@@ -105,7 +105,6 @@ type publicationDeltaVerdict struct {
 	pullRequest    *corev1alpha1.TaskPullRequestReceipt
 }
 
-//nolint:gocyclo // The explicit state-machine branches are easier to audit together.
 func (d *ACPDispatcher) publishWorkspaceDeltaOperation(
 	ctx context.Context,
 	task *corev1alpha1.Task,

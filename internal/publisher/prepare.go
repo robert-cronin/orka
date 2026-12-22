@@ -20,7 +20,6 @@ type treeEntry struct {
 	oid  string
 }
 
-//nolint:gocyclo // Prepare keeps the ordered durable security boundary explicit.
 func (p *Publisher) Prepare(ctx context.Context, request PrepareRequest) (PreparedPublication, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
