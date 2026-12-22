@@ -69,35 +69,35 @@ const (
 )
 
 type ContextTokenAuthorizationConfig struct {
-	Mode                          string
-	TaskCreateScopes              []string
-	TaskReadScopes                []string
-	TaskListScopes                []string
-	TaskDeleteScopes              []string
-	TaskUpdateScopes              []string
-	ToolReadScopes                []string
-	ToolUseScopes                 []string
-	ProviderUseScopes             []string
-	SecretReadScopeList           []string
-	SecretCredentialReadScopeList []string
-	AgentReadScopes               []string
-	AgentWriteScopes              []string
-	MemoryReadScopes              []string
-	MemoryWriteScopes             []string
-	SessionReadScopes             []string
-	SessionWriteScopes            []string
-	SecurityReadScopes            []string
-	SecurityWriteScopes           []string
-	MonitorReadScopes             []string
-	MonitorWriteScopes            []string
-	MonitorOperateScopes          []string
-	SkillReadScopes               []string
-	SkillWriteScopes              []string
-	GatewayReadScopes             []string
-	GatewayOperateScopes          []string
-	ConfigMapReadScopeList        []string
-	ConnectorReadScopes           []string
-	ConnectorManageScopes         []string
+	Mode                       string
+	TaskCreateScopes           []string
+	TaskReadScopes             []string
+	TaskListScopes             []string
+	TaskDeleteScopes           []string
+	TaskUpdateScopes           []string
+	ToolReadScopes             []string
+	ToolUseScopes              []string
+	ProviderUseScopes          []string
+	SecretReadScopes           []string
+	SecretCredentialReadScopes []string
+	AgentReadScopes            []string
+	AgentWriteScopes           []string
+	MemoryReadScopes           []string
+	MemoryWriteScopes          []string
+	SessionReadScopes          []string
+	SessionWriteScopes         []string
+	SecurityReadScopes         []string
+	SecurityWriteScopes        []string
+	MonitorReadScopes          []string
+	MonitorWriteScopes         []string
+	MonitorOperateScopes       []string
+	SkillReadScopes            []string
+	SkillWriteScopes           []string
+	GatewayReadScopes          []string
+	GatewayOperateScopes       []string
+	ConfigMapReadScopes        []string
+	ConnectorReadScopes        []string
+	ConnectorManageScopes      []string
 }
 
 type ContextTokenAuthorizationConfigOptions struct {
@@ -143,64 +143,36 @@ func NewContextTokenAuthorizationConfig(opts ContextTokenAuthorizationConfigOpti
 		return ContextTokenAuthorizationConfig{}, fmt.Errorf("unsupported context-token authorization mode %q", mode)
 	}
 
-	createScopes := defaultScopes(opts.TaskCreateScopes, ContextTokenScopeTaskCreate)
-	readScopes := defaultScopes(opts.TaskReadScopes, ContextTokenScopeTaskGet)
-	listScopes := defaultScopes(opts.TaskListScopes, ContextTokenScopeTaskList)
-	deleteScopes := defaultScopes(opts.TaskDeleteScopes, ContextTokenScopeTaskDelete)
-	updateScopes := defaultScopes(opts.TaskUpdateScopes, defaultTaskUpdateScope)
-	toolRead := defaultScopes(opts.ToolReadScopes, ContextTokenScopeToolsRead)
-	toolUse := defaultScopes(opts.ToolUseScopes, ContextTokenScopeToolsUse)
-	providerUse := defaultScopes(opts.ProviderUseScopes, ContextTokenScopeProvidersUse)
-	secretRead := defaultScopes(opts.SecretReadScopes, ContextTokenScopeSecretsRead)
-	secretCredentialRead := defaultScopes(opts.SecretCredentialReadScopes, ContextTokenScopeSecretsCredentialsRead)
-	agentRead := defaultScopes(opts.AgentReadScopes, ContextTokenScopeAgentsRead)
-	agentWrite := defaultScopes(opts.AgentWriteScopes, ContextTokenScopeAgentsWrite)
-	memoryRead := defaultScopes(opts.MemoryReadScopes, ContextTokenScopeMemoryRead)
-	memoryWrite := defaultScopes(opts.MemoryWriteScopes, ContextTokenScopeMemoryWrite)
-	sessionRead := defaultScopes(opts.SessionReadScopes, ContextTokenScopeSessionsRead)
-	sessionWrite := defaultScopes(opts.SessionWriteScopes, ContextTokenScopeSessionsWrite)
-	securityRead := defaultScopes(opts.SecurityReadScopes, ContextTokenScopeSecurityRead)
-	securityWrite := defaultScopes(opts.SecurityWriteScopes, ContextTokenScopeSecurityWrite)
-	monitorRead := defaultScopes(opts.MonitorReadScopes, ContextTokenScopeMonitorsRead)
-	monitorWrite := defaultScopes(opts.MonitorWriteScopes, ContextTokenScopeMonitorsWrite)
-	connectorRead := defaultScopes(opts.ConnectorReadScopes, ContextTokenScopeConnectorsRead)
-	connectorManage := defaultScopes(opts.ConnectorManageScopes, ContextTokenScopeConnectorsManage)
-	monitorOperate := defaultScopes(opts.MonitorOperateScopes, ContextTokenScopeMonitorsOperate)
-	skillRead := defaultScopes(opts.SkillReadScopes, ContextTokenScopeSkillsRead)
-	skillWrite := defaultScopes(opts.SkillWriteScopes, ContextTokenScopeSkillsWrite)
-	gatewayRead := defaultScopes(opts.GatewayReadScopes, ContextScopeGatewaysRead)
-	gatewayOperate := defaultScopes(opts.GatewayOperateScopes, ContextScopeGatewaysOperate)
-	configMapRead := defaultScopes(opts.ConfigMapReadScopes, ContextTokenScopeConfigMapsRead)
 	return ContextTokenAuthorizationConfig{
-		Mode:                          mode,
-		TaskCreateScopes:              createScopes,
-		TaskReadScopes:                readScopes,
-		TaskListScopes:                listScopes,
-		TaskDeleteScopes:              deleteScopes,
-		TaskUpdateScopes:              updateScopes,
-		ToolReadScopes:                toolRead,
-		ToolUseScopes:                 toolUse,
-		ProviderUseScopes:             providerUse,
-		SecretReadScopeList:           secretRead,
-		SecretCredentialReadScopeList: secretCredentialRead,
-		AgentReadScopes:               agentRead,
-		AgentWriteScopes:              agentWrite,
-		MemoryReadScopes:              memoryRead,
-		MemoryWriteScopes:             memoryWrite,
-		SessionReadScopes:             sessionRead,
-		SessionWriteScopes:            sessionWrite,
-		SecurityReadScopes:            securityRead,
-		SecurityWriteScopes:           securityWrite,
-		MonitorReadScopes:             monitorRead,
-		MonitorWriteScopes:            monitorWrite,
-		ConnectorReadScopes:           connectorRead,
-		ConnectorManageScopes:         connectorManage,
-		MonitorOperateScopes:          monitorOperate,
-		SkillReadScopes:               skillRead,
-		SkillWriteScopes:              skillWrite,
-		GatewayReadScopes:             gatewayRead,
-		GatewayOperateScopes:          gatewayOperate,
-		ConfigMapReadScopeList:        configMapRead,
+		Mode:                       mode,
+		TaskCreateScopes:           defaultScopes(opts.TaskCreateScopes, ContextTokenScopeTaskCreate),
+		TaskReadScopes:             defaultScopes(opts.TaskReadScopes, ContextTokenScopeTaskGet),
+		TaskListScopes:             defaultScopes(opts.TaskListScopes, ContextTokenScopeTaskList),
+		TaskDeleteScopes:           defaultScopes(opts.TaskDeleteScopes, ContextTokenScopeTaskDelete),
+		TaskUpdateScopes:           defaultScopes(opts.TaskUpdateScopes, defaultTaskUpdateScope),
+		ToolReadScopes:             defaultScopes(opts.ToolReadScopes, ContextTokenScopeToolsRead),
+		ToolUseScopes:              defaultScopes(opts.ToolUseScopes, ContextTokenScopeToolsUse),
+		ProviderUseScopes:          defaultScopes(opts.ProviderUseScopes, ContextTokenScopeProvidersUse),
+		SecretReadScopes:           defaultScopes(opts.SecretReadScopes, ContextTokenScopeSecretsRead),
+		SecretCredentialReadScopes: defaultScopes(opts.SecretCredentialReadScopes, ContextTokenScopeSecretsCredentialsRead),
+		AgentReadScopes:            defaultScopes(opts.AgentReadScopes, ContextTokenScopeAgentsRead),
+		AgentWriteScopes:           defaultScopes(opts.AgentWriteScopes, ContextTokenScopeAgentsWrite),
+		MemoryReadScopes:           defaultScopes(opts.MemoryReadScopes, ContextTokenScopeMemoryRead),
+		MemoryWriteScopes:          defaultScopes(opts.MemoryWriteScopes, ContextTokenScopeMemoryWrite),
+		SessionReadScopes:          defaultScopes(opts.SessionReadScopes, ContextTokenScopeSessionsRead),
+		SessionWriteScopes:         defaultScopes(opts.SessionWriteScopes, ContextTokenScopeSessionsWrite),
+		SecurityReadScopes:         defaultScopes(opts.SecurityReadScopes, ContextTokenScopeSecurityRead),
+		SecurityWriteScopes:        defaultScopes(opts.SecurityWriteScopes, ContextTokenScopeSecurityWrite),
+		MonitorReadScopes:          defaultScopes(opts.MonitorReadScopes, ContextTokenScopeMonitorsRead),
+		MonitorWriteScopes:         defaultScopes(opts.MonitorWriteScopes, ContextTokenScopeMonitorsWrite),
+		ConnectorReadScopes:        defaultScopes(opts.ConnectorReadScopes, ContextTokenScopeConnectorsRead),
+		ConnectorManageScopes:      defaultScopes(opts.ConnectorManageScopes, ContextTokenScopeConnectorsManage),
+		MonitorOperateScopes:       defaultScopes(opts.MonitorOperateScopes, ContextTokenScopeMonitorsOperate),
+		SkillReadScopes:            defaultScopes(opts.SkillReadScopes, ContextTokenScopeSkillsRead),
+		SkillWriteScopes:           defaultScopes(opts.SkillWriteScopes, ContextTokenScopeSkillsWrite),
+		GatewayReadScopes:          defaultScopes(opts.GatewayReadScopes, ContextScopeGatewaysRead),
+		GatewayOperateScopes:       defaultScopes(opts.GatewayOperateScopes, ContextScopeGatewaysOperate),
+		ConfigMapReadScopes:        defaultScopes(opts.ConfigMapReadScopes, ContextTokenScopeConfigMapsRead),
 	}, nil
 }
 
@@ -210,18 +182,6 @@ func (c ContextTokenAuthorizationConfig) Enabled() bool {
 
 func (c ContextTokenAuthorizationConfig) enforcing() bool {
 	return c.Mode == ContextTokenAuthorizationModeEnforce
-}
-
-func (c ContextTokenAuthorizationConfig) SecretReadScopes() []string {
-	return c.SecretReadScopeList
-}
-
-func (c ContextTokenAuthorizationConfig) SecretCredentialReadScopes() []string {
-	return c.SecretCredentialReadScopeList
-}
-
-func (c ContextTokenAuthorizationConfig) ConfigMapReadScopes() []string {
-	return c.ConfigMapReadScopeList
 }
 
 type contextTokenTaskCreateAuthorizationContext struct {
@@ -484,7 +444,7 @@ func authorizeContextTokenConfigMapRead(token *ContextToken, cfg ContextTokenAut
 		return nil
 	}
 	failures := []string{}
-	requiredScopes := cfg.ConfigMapReadScopes()
+	requiredScopes := cfg.ConfigMapReadScopes
 	if !hasAnyScope(token.Scopes, requiredScopes) {
 		failures = append(failures, fmt.Sprintf("missing one of required scopes %q", strings.Join(requiredScopes, ",")))
 	}
@@ -529,7 +489,7 @@ func authorizeContextTokenSecretRead(token *ContextToken, cfg ContextTokenAuthor
 		return nil
 	}
 	failures := []string{}
-	requiredScopes := cfg.SecretCredentialReadScopes()
+	requiredScopes := cfg.SecretCredentialReadScopes
 	if !hasAnyScope(token.Scopes, requiredScopes) {
 		failures = append(failures, fmt.Sprintf("missing one of required scopes %q", strings.Join(requiredScopes, ",")))
 	}
@@ -1464,7 +1424,7 @@ func contextTokenTaskToolCredentialFailures(
 	if !requiresCredentialScope {
 		return failures, nil
 	}
-	requiredScopes := cfg.SecretCredentialReadScopes()
+	requiredScopes := cfg.SecretCredentialReadScopes
 	if !hasAnyScope(token.Scopes, requiredScopes) {
 		failures = append(failures, fmt.Sprintf("Tool outbound credentials require one of scopes %q", strings.Join(requiredScopes, ",")))
 	}
@@ -1570,7 +1530,7 @@ func contextTokenWorkspaceCredentialFailures(token *ContextToken, cfg ContextTok
 	if !hasCredential {
 		return nil
 	}
-	requiredScopes := cfg.SecretCredentialReadScopes()
+	requiredScopes := cfg.SecretCredentialReadScopes
 	if len(requiredScopes) == 0 {
 		return nil
 	}

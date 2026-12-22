@@ -199,7 +199,7 @@ func TestContextTokenWorkspaceCredentialFailuresAuthorizeAllRoles(t *testing.T) 
 	firstName := "workspace-a"
 	secondName := "workspace-b"
 	cfg := enforceContextTokenAuthorizationConfig()
-	cfg.SecretCredentialReadScopeList = []string{ContextTokenScopeSecretsCredentialsRead}
+	cfg.SecretCredentialReadScopes = []string{ContextTokenScopeSecretsCredentialsRead}
 
 	tests := []struct {
 		name string
@@ -994,13 +994,13 @@ func TestAuthorizeAndStampToolTaskCreateStampsContextTokenProvenance(t *testing.
 
 func enforceContextTokenAuthorizationConfig() ContextTokenAuthorizationConfig {
 	return ContextTokenAuthorizationConfig{
-		Mode:                ContextTokenAuthorizationModeEnforce,
-		TaskCreateScopes:    []string{ContextTokenScopeTaskCreate},
-		TaskReadScopes:      []string{ContextTokenScopeTaskGet},
-		TaskListScopes:      []string{ContextTokenScopeTaskList},
-		ToolUseScopes:       []string{ContextTokenScopeToolsUse},
-		ProviderUseScopes:   []string{ContextTokenScopeProvidersUse},
-		SecretReadScopeList: []string{ContextTokenScopeSecretsRead},
+		Mode:              ContextTokenAuthorizationModeEnforce,
+		TaskCreateScopes:  []string{ContextTokenScopeTaskCreate},
+		TaskReadScopes:    []string{ContextTokenScopeTaskGet},
+		TaskListScopes:    []string{ContextTokenScopeTaskList},
+		ToolUseScopes:     []string{ContextTokenScopeToolsUse},
+		ProviderUseScopes: []string{ContextTokenScopeProvidersUse},
+		SecretReadScopes:  []string{ContextTokenScopeSecretsRead},
 	}
 }
 
@@ -1306,7 +1306,7 @@ func TestContextTokenTaskToolCredentialFailuresForOutboundAccessPolicy(t *testin
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policy, tool).Build()
 	cfg := enforceContextTokenAuthorizationConfig()
-	cfg.SecretCredentialReadScopeList = []string{ContextTokenScopeSecretsCredentialsRead}
+	cfg.SecretCredentialReadScopes = []string{ContextTokenScopeSecretsCredentialsRead}
 	authzCtx := contextTokenTaskCreateAuthorizationContext{Namespace: "team-a", EffectiveAITools: []string{"search"}}
 
 	token := &ContextToken{Scopes: []string{ContextTokenScopeTaskCreate}}
@@ -1343,7 +1343,7 @@ func TestContextTokenTaskToolCredentialFailuresForSubstrateEgressCredentials(t *
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tool).Build()
 	cfg := enforceContextTokenAuthorizationConfig()
-	cfg.SecretCredentialReadScopeList = []string{ContextTokenScopeSecretsCredentialsRead}
+	cfg.SecretCredentialReadScopes = []string{ContextTokenScopeSecretsCredentialsRead}
 	authzCtx := contextTokenTaskCreateAuthorizationContext{Namespace: "team-a", EffectiveAITools: []string{"github-mcp"}}
 
 	token := &ContextToken{Scopes: []string{ContextTokenScopeTaskCreate}}
@@ -1367,7 +1367,7 @@ func TestContextTokenTaskToolCredentialFailuresForSubstrateEgressCredentials(t *
 func TestContextTokenTaskToolCredentialFailuresResolvesBuiltInRuntimeCustomTools(t *testing.T) {
 	t.Parallel()
 	cfg := enforceContextTokenAuthorizationConfig()
-	cfg.SecretCredentialReadScopeList = []string{ContextTokenScopeSecretsCredentialsRead}
+	cfg.SecretCredentialReadScopes = []string{ContextTokenScopeSecretsCredentialsRead}
 
 	tests := []struct {
 		name             string
@@ -1506,7 +1506,7 @@ func TestContextTokenTaskToolCredentialFailuresForTLSCASecrets(t *testing.T) {
 			}
 			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policy, tool).Build()
 			cfg := enforceContextTokenAuthorizationConfig()
-			cfg.SecretCredentialReadScopeList = []string{ContextTokenScopeSecretsCredentialsRead}
+			cfg.SecretCredentialReadScopes = []string{ContextTokenScopeSecretsCredentialsRead}
 			authzCtx := contextTokenTaskCreateAuthorizationContext{Namespace: "team-a", EffectiveAITools: []string{tool.Name}}
 			token := &ContextToken{Scopes: []string{ContextTokenScopeTaskCreate}}
 
@@ -1610,7 +1610,7 @@ func TestContextTokenTaskToolCredentialFailuresForServiceAccountSources(t *testi
 			}
 			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(policy, tool).Build()
 			cfg := enforceContextTokenAuthorizationConfig()
-			cfg.SecretCredentialReadScopeList = []string{ContextTokenScopeSecretsCredentialsRead}
+			cfg.SecretCredentialReadScopes = []string{ContextTokenScopeSecretsCredentialsRead}
 			authzCtx := contextTokenTaskCreateAuthorizationContext{Namespace: "team-a", EffectiveAITools: []string{"search"}}
 			token := &ContextToken{Scopes: []string{ContextTokenScopeTaskCreate}}
 
@@ -1811,7 +1811,7 @@ func TestContextTokenTaskToolCredentialFailuresUsesResolvedExternalRuntimeProfil
 	require.Equal(t, "codex", authzCtx.RuntimeProviderKind)
 
 	cfg := enforceContextTokenAuthorizationConfig()
-	cfg.SecretCredentialReadScopeList = []string{ContextTokenScopeSecretsCredentialsRead}
+	cfg.SecretCredentialReadScopes = []string{ContextTokenScopeSecretsCredentialsRead}
 	token := &ContextToken{Scopes: []string{ContextTokenScopeTaskCreate}}
 	failures, err := contextTokenTaskToolCredentialFailures(context.Background(), k8sClient, token, cfg, authzCtx)
 	require.NoError(t, err)

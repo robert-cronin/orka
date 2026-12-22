@@ -261,7 +261,7 @@ func (h *Handlers) substrateMCPProxyCredential(c fiber.Ctx, ui *UserInfo, tool *
 	case AuthTypeContextToken:
 		token := ui.ContextToken
 		failures := []string{}
-		if token == nil || !hasAnyScope(token.Scopes, h.contextTokenAuthorization.SecretCredentialReadScopes()) {
+		if token == nil || !hasAnyScope(token.Scopes, h.contextTokenAuthorization.SecretCredentialReadScopes) {
 			failures = append(failures, "tool credential requires a credential-read scope")
 		}
 		if token != nil {
