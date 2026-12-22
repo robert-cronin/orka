@@ -39,6 +39,31 @@ func (m *mutationList[T]) add(id string) {
 }
 
 func (batch *mutationList[T]) read(ctx context.Context, s *Store, id string, list T) (T, error) {
+	if s.watchNamespace != "" {
+		switch typed := any(list).(type) {
+		case *corev1alpha1.PromptAttemptList:
+			object := corev1alpha1.PromptAttempt{}
+			found, err := s.directRecord(ctx, promptAttemptNamePrefix, id, &object)
+			if found {
+				typed.Items = append(typed.Items, object)
+			}
+			return list, err
+		case *corev1alpha1.ExternalEffectList:
+			object := corev1alpha1.ExternalEffect{}
+			found, err := s.directRecord(ctx, externalEffectNamePrefix, id, &object)
+			if found {
+				typed.Items = append(typed.Items, object)
+			}
+			return list, err
+		case *corev1alpha1.PublicationList:
+			object := corev1alpha1.Publication{}
+			found, err := s.directRecord(ctx, publicationNamePrefix, id, &object)
+			if found {
+				typed.Items = append(typed.Items, object)
+			}
+			return list, err
+		}
+	}
 	var request *mutationRead[T]
 	if batch != nil {
 		request = batch.requests[id]
@@ -115,4 +140,12 @@ func (inventory *sessionInventory) next(ctx context.Context) (*mutationRead[*cor
 	}
 	inventory.mu.Unlock()
 	return read, nil
+}
+
+func (s *Store) directRecord(ctx context.Context, prefix, id string, object client.Object) (bool, error) {
+	err := s.readClient().Get(ctx, client.ObjectKey{Namespace: s.watchNamespace, Name: objectName(prefix, id)}, object)
+	if err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return true, nil
 }
