@@ -15,6 +15,7 @@ import (
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
 	"github.com/orka-agents/orka/internal/agentcontext"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 )
 
 type UpdateAgentTool struct{}
@@ -115,7 +116,7 @@ func (t *UpdateAgentTool) Execute(ctx context.Context, args json.RawMessage) (st
 		return ChatToolErrorResult("invalid_arguments", err.Error(), "Inline referenced text; built-in harness v2 Copilot role and soul instructions cannot contain @ characters.")
 	}
 
-	if isOpenCodeAgent(agent) {
+	if taskpolicy.IsOpenCodeAgent(agent) {
 		if result, ok := normalizeChatOpenCodeModel(agent); !ok {
 			return result, nil
 		}

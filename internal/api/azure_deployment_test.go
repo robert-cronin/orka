@@ -20,6 +20,7 @@ import (
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
 	"github.com/orka-agents/orka/internal/llm"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 )
 
 func TestAzureDeploymentResolverRouting(t *testing.T) {
@@ -50,7 +51,7 @@ func TestAzureDeploymentResolverRouting(t *testing.T) {
 						opts.ModelStr = "azure/logical-model"
 					}
 					var authorizedModel string
-					opts.AuthorizeProviderUse = func(_ ProviderResolutionInfo, model string) error {
+					opts.AuthorizeProviderUse = func(_ taskpolicy.Provider, model string) error {
 						authorizedModel = model
 						return nil
 					}

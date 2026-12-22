@@ -20,6 +20,7 @@ import (
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
 	"github.com/orka-agents/orka/internal/aitools"
 	"github.com/orka-agents/orka/internal/labels"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 )
 
 func TestContextTokenTaskCreateFailures(t *testing.T) {
@@ -392,7 +393,7 @@ func TestContextTokenTaskCreateAuthorizationDerivesOpenCodeProviderFromModelName
 	require.NoError(t, err)
 	require.Empty(t, authzCtx.ProviderRef)
 	require.Nil(t, authzCtx.Provider)
-	require.Equal(t, ProviderResolutionInfo{Type: "openai"}, authzCtx.EffectiveProvider)
+	require.Equal(t, taskpolicy.Provider{Type: "openai"}, authzCtx.EffectiveProvider)
 	require.Equal(t, "openai/gpt-5.4", authzCtx.EffectiveModel)
 
 	token := &ContextToken{TransactionContext: map[string]any{
@@ -501,7 +502,7 @@ func TestContextTokenTaskCreateAuthorizationUsesExternalRuntimeProfile(t *testin
 		AI:           &corev1alpha1.AISpec{Tools: []string{"ai_only_tool"}},
 	}, "team-a")
 	require.NoError(t, err)
-	require.Equal(t, ProviderResolutionInfo{Type: "operator-managed"}, authzCtx.EffectiveProvider)
+	require.Equal(t, taskpolicy.Provider{Type: "operator-managed"}, authzCtx.EffectiveProvider)
 	require.Equal(t, "operator-reviewed-model", authzCtx.EffectiveModel)
 	require.Empty(t, authzCtx.EffectiveAITools)
 	require.Equal(t, []string{"read_tool"}, authzCtx.RuntimeAllowedTools)
@@ -630,7 +631,7 @@ func TestContextTokenAgentSpecAuthorizationUsesExternalRuntimeProfile(t *testing
 
 	authzCtx, err := resolveContextTokenAgentSpecAuthorizationContext(context.Background(), k8sClient, agent)
 	require.NoError(t, err)
-	require.Equal(t, ProviderResolutionInfo{Type: "operator-managed"}, authzCtx.EffectiveProvider)
+	require.Equal(t, taskpolicy.Provider{Type: "operator-managed"}, authzCtx.EffectiveProvider)
 	require.Equal(t, "operator-reviewed-model", authzCtx.EffectiveModel)
 	require.Empty(t, authzCtx.EffectiveAITools)
 	require.Equal(t, []string{"read_tool"}, authzCtx.RuntimeAllowedTools)
@@ -721,7 +722,7 @@ func TestContextTokenTaskReadFailures(t *testing.T) {
 func TestContextTokenProviderUseFailures(t *testing.T) {
 	t.Parallel()
 	cfg := enforceContextTokenAuthorizationConfig()
-	provider := ProviderResolutionInfo{Name: "openai-prod", Namespace: "team-a", Type: "openai"}
+	provider := taskpolicy.Provider{Name: "openai-prod", Namespace: "team-a", Type: "openai"}
 
 	t.Run("allows matching provider context", func(t *testing.T) {
 		token := &ContextToken{
@@ -1022,7 +1023,7 @@ func testTaskCreateAuthorizationContext() contextTokenTaskCreateAuthorizationCon
 		Namespace:           "team-a",
 		AgentName:           "codex",
 		AgentNamespace:      "team-a",
-		EffectiveProvider:   ProviderResolutionInfo{Name: "openai-prod", Namespace: "team-a", Type: "openai"},
+		EffectiveProvider:   taskpolicy.Provider{Name: "openai-prod", Namespace: "team-a", Type: "openai"},
 		EffectiveModel:      "gpt-4o",
 		EffectiveAITools:    []string{"search"},
 		RuntimeAllowedTools: []string{"Bash"},
@@ -1163,7 +1164,7 @@ func TestContextTokenTaskCreateEffectiveRuntimePolicyNormalizesOpenCode(t *testi
 			if tt.name == "disallowed mutation alias closes the group" {
 				req.AgentRuntime = &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"write"}}
 			}
-			gotTools, gotBash := contextTokenTaskCreateEffectiveRuntimePolicy(req, agent)
+			gotTools, gotBash := taskpolicy.EffectiveRuntimeTools(agent, req.AgentRuntime, taskpolicy.ReadIntent(req.Workspace))
 			require.Equal(t, tt.wantTools, gotTools)
 			require.Equal(t, tt.wantBash, gotBash)
 			if tt.wantNonNil {
@@ -1180,15 +1181,13 @@ func TestContextTokenRuntimeAuthorizationPolicyExpandsGenericNarrowing(t *testin
 		Type: corev1alpha1.AgentRuntimeClaude, DefaultAllowBash: &allowBash,
 	}}}
 
-	gotTools, gotBash := contextTokenAgentRuntimeAuthorizationPolicy(agent)
+	gotTools, gotBash := taskpolicy.EffectiveRuntimeTools(agent, nil, false)
 	require.Equal(t, []string{"Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"}, gotTools)
 	require.False(t, gotBash)
 
-	gotTools, gotBash = contextTokenTaskCreateEffectiveRuntimePolicy(CreateTaskRequest{
-		AgentRuntime: &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"Write"}},
-	}, &corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{Runtime: &corev1alpha1.AgentCLIRuntime{
+	gotTools, gotBash = taskpolicy.EffectiveRuntimeTools(&corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{Runtime: &corev1alpha1.AgentCLIRuntime{
 		Type: corev1alpha1.AgentRuntimeClaude,
-	}}})
+	}}}, &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"Write"}}, false)
 	require.Equal(t, []string{"Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch"}, gotTools)
 	require.True(t, gotBash)
 	require.Empty(t, contextTokenTaskToolFailures(&ContextToken{TransactionContext: map[string]any{
@@ -1203,43 +1202,39 @@ func TestContextTokenRuntimeAuthorizationPolicyExpandsGenericNarrowing(t *testin
 	}))
 
 	allowBash = false
-	gotTools, gotBash = contextTokenAgentRuntimeAuthorizationPolicy(&corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{
+	gotTools, gotBash = taskpolicy.EffectiveRuntimeTools(&corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{
 		Runtime: &corev1alpha1.AgentCLIRuntime{
 			Type: corev1alpha1.AgentRuntimeClaude, DefaultAllowedTools: []string{"Read", "Bash"}, DefaultAllowBash: &allowBash,
 		},
-	}})
+	}}, nil, false)
 	require.Equal(t, []string{"Read"}, gotTools)
 	require.False(t, gotBash)
 
-	gotTools, gotBash = contextTokenTaskCreateEffectiveRuntimePolicy(CreateTaskRequest{
-		AgentRuntime: &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"Write"}},
-	}, &corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{Runtime: &corev1alpha1.AgentCLIRuntime{
+	gotTools, gotBash = taskpolicy.EffectiveRuntimeTools(&corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{Runtime: &corev1alpha1.AgentCLIRuntime{
 		Type: corev1alpha1.AgentRuntimeClaude, DefaultAllowedTools: []string{"Read", "Write"},
-	}}})
+	}}}, &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"Write"}}, false)
 	require.Equal(t, []string{"Read"}, gotTools)
 	require.False(t, gotBash)
 
-	gotTools, gotBash = contextTokenAgentRuntimeAuthorizationPolicy(&corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{
+	gotTools, gotBash = taskpolicy.EffectiveRuntimeTools(&corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{
 		Runtime: &corev1alpha1.AgentCLIRuntime{
 			Type: corev1alpha1.AgentRuntimeClaude, DefaultAllowedTools: []string{"Read"},
 		},
-	}})
+	}}, nil, false)
 	require.Equal(t, []string{"Read"}, gotTools)
 	require.False(t, gotBash)
 
-	gotTools, gotBash = contextTokenAgentRuntimeAuthorizationPolicy(&corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{
+	gotTools, gotBash = taskpolicy.EffectiveRuntimeTools(&corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{
 		Runtime: &corev1alpha1.AgentCLIRuntime{
 			Type: corev1alpha1.AgentRuntimeClaude, DefaultAllowedTools: []string{" "},
 		},
-	}})
+	}}, nil, false)
 	require.Equal(t, []string{" "}, gotTools)
 	require.True(t, gotBash)
 
-	gotTools, gotBash = contextTokenTaskCreateEffectiveRuntimePolicy(CreateTaskRequest{
-		AgentRuntime: &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"bAsH"}},
-	}, &corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{Runtime: &corev1alpha1.AgentCLIRuntime{
+	gotTools, gotBash = taskpolicy.EffectiveRuntimeTools(&corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{Runtime: &corev1alpha1.AgentCLIRuntime{
 		Type: corev1alpha1.AgentRuntimeClaude,
-	}}})
+	}}}, &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"bAsH"}}, false)
 	require.Equal(t, []string{"Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"}, gotTools)
 	require.False(t, gotBash)
 }

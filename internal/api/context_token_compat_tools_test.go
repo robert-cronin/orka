@@ -29,6 +29,7 @@ import (
 	"github.com/orka-agents/orka/internal/llm"
 	"github.com/orka-agents/orka/internal/llm/anthropic/anthropictest"
 	"github.com/orka-agents/orka/internal/metrics"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	toolspkg "github.com/orka-agents/orka/internal/tools"
 )
 
@@ -422,7 +423,7 @@ func TestResponsesWiresConnectorSettings(t *testing.T) {
 	}
 	app.Get("/ctx", func(c fiber.Ctx) error {
 		c.Locals(UserInfoContextKey, &UserInfo{AuthType: AuthTypeOIDC, Subject: "alice", Issuer: "https://issuer.example.test"})
-		toolCtx := handler.responsesToolContext(c, "default", ProviderResolutionInfo{})
+		toolCtx := handler.responsesToolContext(c, "default", taskpolicy.Provider{})
 		if toolCtx == nil || toolCtx.AuthorizeConnectorRead != nil {
 			t.Errorf("tool context = %+v, want connector reads allowed", toolCtx)
 		}

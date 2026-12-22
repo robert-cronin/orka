@@ -10,21 +10,15 @@ import (
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
 	"github.com/orka-agents/orka/internal/acp"
+	"github.com/orka-agents/orka/internal/agentruntimepolicy"
 	"github.com/orka-agents/orka/internal/aitools"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const transactionSecretCredentialReadScope = "orka:secrets:credentials:read"
-
-type transactionProviderInfo struct {
-	Name      string
-	Namespace string
-	Type      string
-}
 
 type childTransactionContext struct {
 	agentName           string
@@ -32,18 +26,13 @@ type childTransactionContext struct {
 	childType           corev1alpha1.TaskType
 	agent               *corev1alpha1.Agent
 	provider            *corev1alpha1.Provider
-	providerInfo        transactionProviderInfo
+	providerInfo        taskpolicy.Provider
 	model               string
-	fallbacks           []transactionProviderModel
+	fallbacks           []taskpolicy.ProviderModel
 	aiTools             []string
 	runtimeTools        []string
 	runtimeBash         bool
 	runtimeProviderKind string
-}
-
-type transactionProviderModel struct {
-	provider transactionProviderInfo
-	model    string
 }
 
 func validateChildTaskAgainstParentTransaction(ctx context.Context, k8sClient client.Reader, parent, child *corev1alpha1.Task, agentName string) error {
@@ -68,11 +57,11 @@ func validateChildTaskAgainstParentTransaction(ctx context.Context, k8sClient cl
 	if want := strings.TrimSpace(txCtx["taskType"]); want != "" && string(child.Spec.Type) != want {
 		return fmt.Errorf("child task type %q does not match transaction context %q", child.Spec.Type, want)
 	}
-	if allowed, ok := transactionContextStringList(txCtx["allowedAgents"]); ok && !transactionAgentAllowed(agentName, agentNamespace, allowed) {
-		return fmt.Errorf("child task agent %q is not allowed by transaction context", namespacedToolName(agentNamespace, agentName))
+	if allowed, ok := transactionContextStringList(txCtx["allowedAgents"]); ok && !taskpolicy.AgentAllowed(agentName, agentNamespace, allowed) {
+		return fmt.Errorf("child task agent %q is not allowed by transaction context", taskpolicy.QualifiedName(agentNamespace, agentName))
 	} else if !ok {
-		if want := strings.TrimSpace(txCtx["agent"]); want != "" && !transactionAgentMatches(agentName, agentNamespace, want) {
-			return fmt.Errorf("child task agent %q does not match transaction context %q", namespacedToolName(agentNamespace, agentName), want)
+		if want := strings.TrimSpace(txCtx["agent"]); want != "" && !taskpolicy.AgentMatches(agentName, agentNamespace, want) {
+			return fmt.Errorf("child task agent %q does not match transaction context %q", taskpolicy.QualifiedName(agentNamespace, agentName), want)
 		}
 	}
 
@@ -154,13 +143,13 @@ func resolveChildTransactionContext(ctx context.Context, k8sClient client.Reader
 		}
 	}
 
-	providerRef := childTransactionProviderRef(child, childCtx.agent)
+	providerRef := taskpolicy.ProviderReference(child.Spec.Type, child.Spec.AI, childCtx.agent)
 	if providerRef != nil && strings.TrimSpace(providerRef.Name) != "" {
 		providerNamespace := providerRef.Namespace
 		if providerNamespace == "" {
 			providerNamespace = child.Namespace
 		}
-		childCtx.providerInfo = transactionProviderInfo{Name: providerRef.Name, Namespace: providerNamespace}
+		childCtx.providerInfo = taskpolicy.Provider{Name: providerRef.Name, Namespace: providerNamespace}
 		if k8sClient != nil {
 			provider := &corev1alpha1.Provider{}
 			if err := k8sClient.Get(ctx, types.NamespacedName{Name: providerRef.Name, Namespace: providerNamespace}, provider); err != nil {
@@ -172,135 +161,34 @@ func resolveChildTransactionContext(ctx context.Context, k8sClient client.Reader
 			}
 		}
 	}
-	childCtx.providerInfo, childCtx.model = childTransactionEffectiveProviderModel(child, childCtx.agent, childCtx.provider, childCtx.providerInfo)
-	runtimePolicy, err := resolveRuntimeRefPolicy(ctx, k8sClient, child.Namespace, childCtx.agent)
+	childCtx.providerInfo, childCtx.model = taskpolicy.EffectiveProviderModel(child.Spec.Type, child.Spec.AI, childCtx.agent, childCtx.provider, childCtx.providerInfo)
+	runtimePolicy, err := agentruntimepolicy.ResolveRuntimeRefPolicy(ctx, k8sClient, child.Namespace, childCtx.agent)
 	if err != nil {
 		return childCtx, err
 	}
 	if runtimePolicy != nil {
-		if child.Spec.AgentRuntime == nil || !slices.Equal(child.Spec.AgentRuntime.AllowedTools, runtimePolicy.allowedTools) {
+		if child.Spec.AgentRuntime == nil || !slices.Equal(child.Spec.AgentRuntime.AllowedTools, runtimePolicy.AllowedTools) {
 			return childCtx, fmt.Errorf("child task allowedTools do not exactly match external AgentRuntime policy")
 		}
-		childCtx.providerInfo = transactionProviderInfo{Type: runtimePolicy.providerKind}
-		childCtx.model = runtimePolicy.model
-		childCtx.runtimeProviderKind = runtimePolicy.providerKind
+		childCtx.providerInfo = taskpolicy.Provider{Type: runtimePolicy.ProviderKind}
+		childCtx.model = runtimePolicy.Model
+		childCtx.runtimeProviderKind = runtimePolicy.ProviderKind
 	}
-	childCtx.fallbacks, err = childTransactionFallbackProviderModels(ctx, k8sClient, child.Namespace, childCtx.agent)
+	childCtx.fallbacks, err = taskpolicy.FallbackProviderModels(ctx, k8sClient, child.Namespace, childCtx.agent)
 	if err != nil {
-		return childCtx, err
+		return childCtx, fmt.Errorf("resolve child %w", err)
 	}
-	childCtx.aiTools = childTransactionEffectiveAITools(child, childCtx.agent)
-	childCtx.runtimeTools, childCtx.runtimeBash = childTransactionEffectiveRuntimePolicy(child, childCtx.agent)
+	childCtx.aiTools = aitools.Resolve(child, childCtx.agent)
+	childCtx.runtimeTools, childCtx.runtimeBash = childTransactionRuntimeTools(child, childCtx.agent)
 	if runtimePolicy != nil {
 		childCtx.runtimeTools = acp.BuiltInRuntimeEffectiveAllowedTools(
-			runtimePolicy.allowedTools, runtimePolicy.disallowedTools, runtimePolicy.allowBash,
+			runtimePolicy.AllowedTools, runtimePolicy.DisallowedTools, runtimePolicy.AllowBash,
 		)
 		childCtx.runtimeBash = acp.BuiltInRuntimeEffectiveAllowBash(
-			runtimePolicy.allowedTools, runtimePolicy.disallowedTools, runtimePolicy.allowBash,
+			runtimePolicy.AllowedTools, runtimePolicy.DisallowedTools, runtimePolicy.AllowBash,
 		)
 	}
 	return childCtx, nil
-}
-
-func childTransactionProviderRef(child *corev1alpha1.Task, agent *corev1alpha1.Agent) *corev1alpha1.ProviderReference {
-	if childTransactionOpenCodeAgentTask(child, agent) {
-		return nil
-	}
-	if child.Spec.AI != nil && child.Spec.AI.ProviderRef != nil {
-		return child.Spec.AI.ProviderRef
-	}
-	if agent != nil && agent.Spec.ProviderRef != nil {
-		return agent.Spec.ProviderRef
-	}
-	return nil
-}
-
-func childTransactionEffectiveProviderModel(child *corev1alpha1.Task, agent *corev1alpha1.Agent, provider *corev1alpha1.Provider, providerInfo transactionProviderInfo) (transactionProviderInfo, string) {
-	model := ""
-	openCodeAgent := childTransactionOpenCodeAgent(agent)
-	openCodeAgentTask := childTransactionOpenCodeAgentTask(child, agent)
-	if provider != nil && !openCodeAgent {
-		providerInfo = transactionProviderInfo{
-			Name:      provider.Name,
-			Namespace: provider.Namespace,
-			Type:      string(provider.Spec.Type),
-		}
-		model = provider.Spec.DefaultModel
-	}
-	if agent != nil && agent.Spec.Model != nil {
-		if openCodeAgent {
-			providerInfo = transactionProviderInfo{Type: childTransactionOpenCodeModelProvider(agent)}
-		} else if strings.TrimSpace(agent.Spec.Model.Provider) != "" {
-			providerInfo = transactionProviderInfo{Type: agent.Spec.Model.Provider}
-		}
-		if strings.TrimSpace(agent.Spec.Model.Name) != "" {
-			model = agent.Spec.Model.Name
-		}
-	}
-	if child.Spec.AI != nil && !openCodeAgentTask {
-		if strings.TrimSpace(child.Spec.AI.Provider) != "" {
-			providerInfo = transactionProviderInfo{Type: child.Spec.AI.Provider}
-		}
-		if strings.TrimSpace(child.Spec.AI.Model) != "" {
-			model = child.Spec.AI.Model
-		}
-	}
-	if provider != nil && !openCodeAgent {
-		providerInfo = transactionProviderInfo{
-			Name:      provider.Name,
-			Namespace: provider.Namespace,
-			Type:      string(provider.Spec.Type),
-		}
-	}
-	return providerInfo, model
-}
-
-func childTransactionOpenCodeAgentTask(child *corev1alpha1.Task, agent *corev1alpha1.Agent) bool {
-	return child != nil && child.Spec.Type == corev1alpha1.TaskTypeAgent && childTransactionOpenCodeAgent(agent)
-}
-
-func childTransactionOpenCodeAgent(agent *corev1alpha1.Agent) bool {
-	return agent != nil && agent.Spec.Runtime != nil && agent.Spec.Runtime.Type == corev1alpha1.AgentRuntimeOpencode
-}
-
-func childTransactionOpenCodeModelProvider(agent *corev1alpha1.Agent) string {
-	if !childTransactionOpenCodeAgent(agent) || agent.Spec.Model == nil {
-		return ""
-	}
-	provider, model, ok := strings.Cut(strings.TrimSpace(agent.Spec.Model.Name), "/")
-	if !ok || strings.TrimSpace(model) == "" {
-		return ""
-	}
-	return strings.TrimSpace(provider)
-}
-
-func childTransactionFallbackProviderModels(ctx context.Context, k8sClient client.Reader, namespace string, agent *corev1alpha1.Agent) ([]transactionProviderModel, error) {
-	if k8sClient == nil || agent == nil || agent.Spec.Model == nil || len(agent.Spec.Model.Fallbacks) == 0 {
-		return nil, nil
-	}
-	fallbacks := make([]transactionProviderModel, 0, len(agent.Spec.Model.Fallbacks))
-	for _, fb := range agent.Spec.Model.Fallbacks {
-		if strings.TrimSpace(fb.ProviderRef) == "" {
-			continue
-		}
-		provider := &corev1alpha1.Provider{}
-		if err := k8sClient.Get(ctx, types.NamespacedName{Name: fb.ProviderRef, Namespace: namespace}, provider); err != nil {
-			return nil, fmt.Errorf("resolve child fallback provider %q in namespace %q: %w", fb.ProviderRef, namespace, err)
-		}
-		model := strings.TrimSpace(fb.Model)
-		if model == "" {
-			model = provider.Spec.DefaultModel
-		}
-		fallbacks = append(fallbacks, transactionProviderModel{
-			provider: transactionProviderInfo{
-				Name:      provider.Name,
-				Namespace: provider.Namespace,
-				Type:      string(provider.Spec.Type),
-			},
-			model: model,
-		})
-	}
-	return fallbacks, nil
 }
 
 func validateChildProviderModelConstraints(txCtx map[string]string, childCtx childTransactionContext) error {
@@ -312,7 +200,7 @@ func validateChildProviderModelConstraints(txCtx map[string]string, childCtx chi
 		return err
 	}
 	for _, fb := range childCtx.fallbacks {
-		if err := validateChildProviderModel(txCtx, fb.provider, fb.model, tokenNamespace, hasTokenNamespace, "fallback "); err != nil {
+		if err := validateChildProviderModel(txCtx, fb.Provider, fb.Model, tokenNamespace, hasTokenNamespace, "fallback "); err != nil {
 			return err
 		}
 	}
@@ -328,17 +216,17 @@ func childHasProviderModelConstraints(txCtx map[string]string) bool {
 	return false
 }
 
-func validateChildProviderModel(txCtx map[string]string, provider transactionProviderInfo, model, tokenNamespace string, hasTokenNamespace bool, prefix string) error {
-	if want := strings.TrimSpace(txCtx[providerField]); want != "" && !transactionProviderMatches(provider, want, tokenNamespace, hasTokenNamespace) {
-		return fmt.Errorf("child task %sprovider %q is not allowed by transaction context", prefix, transactionProviderDisplayName(provider))
+func validateChildProviderModel(txCtx map[string]string, provider taskpolicy.Provider, model, tokenNamespace string, hasTokenNamespace bool, prefix string) error {
+	if want := strings.TrimSpace(txCtx[providerField]); want != "" && !provider.Matches(want, tokenNamespace, hasTokenNamespace) {
+		return fmt.Errorf("child task %sprovider %q is not allowed by transaction context", prefix, provider.DisplayName())
 	}
-	if allowed, ok := transactionContextStringList(txCtx["allowedProviders"]); ok && !transactionProviderAllowed(provider, allowed, tokenNamespace, hasTokenNamespace) {
-		return fmt.Errorf("child task %sprovider %q is not allowed by transaction context", prefix, transactionProviderDisplayName(provider))
+	if allowed, ok := transactionContextStringList(txCtx["allowedProviders"]); ok && !provider.Allowed(allowed, tokenNamespace, hasTokenNamespace) {
+		return fmt.Errorf("child task %sprovider %q is not allowed by transaction context", prefix, provider.DisplayName())
 	}
 	if want := strings.TrimSpace(txCtx["model"]); want != "" && model != want {
 		return fmt.Errorf("child task %smodel %q does not match transaction context %q", prefix, model, want)
 	}
-	if allowed, ok := transactionContextStringList(txCtx["allowedModels"]); ok && !transactionModelAllowed(provider, model, allowed, tokenNamespace, hasTokenNamespace) {
+	if allowed, ok := transactionContextStringList(txCtx["allowedModels"]); ok && !provider.ModelAllowed(model, allowed, tokenNamespace, hasTokenNamespace) {
 		return fmt.Errorf("child task %smodel %q is not allowed by transaction context", prefix, model)
 	}
 	return nil
@@ -349,10 +237,10 @@ func validateChildToolConstraints(txCtx map[string]string, childCtx childTransac
 	if !ok {
 		return nil
 	}
-	if childCtx.agent != nil && childCtx.agent.Spec.Runtime != nil && childCtx.agent.Spec.Runtime.Type == corev1alpha1.AgentRuntimeOpencode {
+	if taskpolicy.IsOpenCodeAgent(childCtx.agent) {
 		allowed = acp.NormalizeOpenCodeAuthorizationTools(allowed)
 	}
-	if childCtx.childType == corev1alpha1.TaskTypeAgent && childTransactionRuntimeToolsUnrestricted(childCtx.runtimeTools) {
+	if childCtx.childType == corev1alpha1.TaskTypeAgent && taskpolicy.ToolsUnrestricted(childCtx.runtimeTools) {
 		return fmt.Errorf("child task agent runtime tools are unrestricted by task or agent while transaction context restricts allowedTools")
 	}
 	runtimeTools := childTransactionRuntimeToolConstraints(childCtx)
@@ -423,7 +311,7 @@ func validateChildToolCredentialConstraints(
 				}
 				return fmt.Errorf("resolve child task Tool %q OutboundAccessPolicy %q: %w", toolName, policyName, err)
 			}
-			if !childTransactionOutboundAccessPolicyReady(policy) {
+			if !taskpolicy.OutboundAccessPolicyReady(policy) {
 				return fmt.Errorf("child task tool %q references not-ready OutboundAccessPolicy %q", toolName, policyName)
 			}
 			if err := requirements.addOutboundAccessPolicy(policy); err != nil {
@@ -575,26 +463,9 @@ func validateChildTransactionCredentialRequirements(
 	return nil
 }
 
-func childTransactionOutboundAccessPolicyReady(policy *corev1alpha1.OutboundAccessPolicy) bool {
-	if policy == nil || !policy.DeletionTimestamp.IsZero() || policy.Status.ObservedGeneration != policy.Generation {
-		return false
-	}
-	for _, conditionType := range []string{
-		corev1alpha1.OutboundAccessPolicyConditionAccepted,
-		corev1alpha1.OutboundAccessPolicyConditionResolvedRefs,
-	} {
-		condition := meta.FindStatusCondition(policy.Status.Conditions, conditionType)
-		if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != policy.Generation {
-			return false
-		}
-	}
-	return true
-}
-
 func childTransactionRuntimeToolConstraints(childCtx childTransactionContext) []string {
 	runtimeTools := append([]string{}, childCtx.runtimeTools...)
-	if childTransactionRuntimeRefAgent(childCtx.agent) ||
-		(childCtx.agent != nil && childCtx.agent.Spec.Runtime != nil && childCtx.agent.Spec.Runtime.Type == corev1alpha1.AgentRuntimeOpencode) {
+	if childTransactionRuntimeRefAgent(childCtx.agent) || taskpolicy.IsOpenCodeAgent(childCtx.agent) {
 		return runtimeTools
 	}
 	if childCtx.childType == corev1alpha1.TaskTypeAgent && childCtx.runtimeBash {
@@ -603,83 +474,16 @@ func childTransactionRuntimeToolConstraints(childCtx childTransactionContext) []
 	return runtimeTools
 }
 
-func hasNonEmptyTransactionTools(tools []string) bool {
-	return slices.ContainsFunc(tools, func(tool string) bool {
-		return strings.TrimSpace(tool) != ""
-	})
-}
-
-func childTransactionRuntimeToolsUnrestricted(tools []string) bool {
-	return tools == nil || (len(tools) > 0 && !hasNonEmptyTransactionTools(tools))
-}
-
-func childTransactionEffectiveAITools(child *corev1alpha1.Task, agent *corev1alpha1.Agent) []string {
-	return aitools.Resolve(child, agent)
-}
-
 func childTransactionRuntimeRefAgent(agent *corev1alpha1.Agent) bool {
 	return agent != nil && agent.Spec.Runtime != nil && agent.Spec.Runtime.RuntimeRef != nil &&
 		strings.TrimSpace(agent.Spec.Runtime.RuntimeRef.Name) != ""
 }
 
-func childTransactionAgentRuntimeAllowedTools(agent *corev1alpha1.Agent) []string {
-	if agent == nil || agent.Spec.Runtime == nil {
-		return nil
+func childTransactionRuntimeTools(child *corev1alpha1.Task, agent *corev1alpha1.Agent) ([]string, bool) {
+	if agent != nil && agent.Spec.Runtime != nil && !isBuiltInACPRuntime(agent.Spec.Runtime.Type) {
+		return taskpolicy.RequestedAllowedTools(agent, child.Spec.AgentRuntime), taskpolicy.RequestedAllowBash(agent, child.Spec.AgentRuntime)
 	}
-	runtime := agent.Spec.Runtime
-	if runtime.Type == corev1alpha1.AgentRuntimeOpencode && runtime.DefaultAllowedTools == nil {
-		return acp.OpenCodeDefaultAllowedTools()
-	}
-	if runtime.DefaultAllowedTools != nil {
-		return append([]string{}, runtime.DefaultAllowedTools...)
-	}
-	return nil
-}
-
-func childTransactionAgentRuntimeAllowBash(agent *corev1alpha1.Agent) bool {
-	allowBash := true
-	if agent != nil && agent.Spec.Runtime != nil && agent.Spec.Runtime.DefaultAllowBash != nil {
-		allowBash = *agent.Spec.Runtime.DefaultAllowBash
-	}
-	return allowBash
-}
-
-func childTransactionEffectiveRuntimePolicy(child *corev1alpha1.Task, agent *corev1alpha1.Agent) ([]string, bool) {
-	allowedTools := childTransactionAgentRuntimeAllowedTools(agent)
-	if child.Spec.AgentRuntime != nil && child.Spec.AgentRuntime.AllowedTools != nil {
-		allowedTools = append([]string{}, child.Spec.AgentRuntime.AllowedTools...)
-	}
-	allowBash := childTransactionAgentRuntimeAllowBash(agent)
-	disallowedTools := []string(nil)
-	if child.Spec.AgentRuntime != nil && child.Spec.AgentRuntime.AllowBash != nil {
-		allowBash = *child.Spec.AgentRuntime.AllowBash
-	}
-	if child.Spec.AgentRuntime != nil {
-		disallowedTools = append(disallowedTools, child.Spec.AgentRuntime.DisallowedTools...)
-	}
-	if agent == nil || agent.Spec.Runtime == nil {
-		return allowedTools, allowBash
-	}
-	if agent.Spec.Runtime.Type != corev1alpha1.AgentRuntimeOpencode {
-		switch agent.Spec.Runtime.Type {
-		case corev1alpha1.AgentRuntimeClaude, corev1alpha1.AgentRuntimeCodex, corev1alpha1.AgentRuntimeCopilot:
-			if len(allowedTools) > 0 && !hasNonEmptyTransactionTools(allowedTools) {
-				return allowedTools, allowBash
-			}
-			allowedTools, disallowedTools, allowBash = acp.NormalizeBuiltInRuntimeToolPolicy(
-				string(agent.Spec.Runtime.Type), allowedTools, disallowedTools, allowBash,
-			)
-			allowedTools = acp.BuiltInRuntimeEffectiveAllowedTools(allowedTools, disallowedTools, allowBash)
-			allowBash = acp.BuiltInRuntimeEffectiveAllowBash(allowedTools, disallowedTools, allowBash)
-		case corev1alpha1.AgentRuntimeOpencode:
-		}
-		return allowedTools, allowBash
-	}
-	workspace := child.Spec.Workspace
-	readIntent := workspace == nil || workspace.Intent == "" || workspace.Intent == corev1alpha1.WorkspaceIntentRead
-	allowedTools, disallowedTools, allowBash = acp.NormalizeOpenCodeToolPolicy(readIntent, allowedTools, disallowedTools, allowBash)
-	allowedTools = acp.OpenCodeEffectiveAllowedTools(allowedTools, disallowedTools, allowBash)
-	return allowedTools, allowBash && slices.Contains(allowedTools, "bash")
+	return taskpolicy.EffectiveRuntimeTools(agent, child.Spec.AgentRuntime, taskpolicy.ReadIntent(child.Spec.Workspace))
 }
 
 func transactionContextStringList(value string) ([]string, bool) {
@@ -705,97 +509,6 @@ func splitCSV(value string) []string {
 	return out
 }
 
-func transactionAgentAllowed(name, namespace string, allowed []string) bool {
-	return slices.ContainsFunc(allowed, func(want string) bool {
-		return transactionAgentMatches(name, namespace, want)
-	})
-}
-
-func transactionAgentMatches(name, namespace, want string) bool {
-	want = strings.TrimSpace(want)
-	if want == "" || strings.TrimSpace(name) == "" {
-		return false
-	}
-	return name == want || namespacedToolName(namespace, name) == want
-}
-
-func namespacedToolName(namespace, name string) string {
-	if namespace == "" || name == "" {
-		return name
-	}
-	return namespace + "/" + name
-}
-
-func transactionProviderAllowed(provider transactionProviderInfo, allowed []string, tokenNamespace string, hasTokenNamespace bool) bool {
-	return slices.ContainsFunc(allowed, func(want string) bool {
-		return transactionProviderMatches(provider, want, tokenNamespace, hasTokenNamespace)
-	})
-}
-
-func transactionProviderMatches(provider transactionProviderInfo, want string, tokenNamespace string, hasTokenNamespace bool) bool {
-	want = strings.TrimSpace(want)
-	if want == "" {
-		return false
-	}
-	if !transactionProviderNamespaceMatchesContext(provider, tokenNamespace, hasTokenNamespace) {
-		return false
-	}
-	if provider.Name != "" && namespacedToolName(provider.Namespace, provider.Name) == want {
-		return true
-	}
-	if provider.Name != "" && provider.Name == want {
-		return true
-	}
-	return provider.Type != "" && provider.Type == want
-}
-
-func transactionModelAllowed(provider transactionProviderInfo, model string, allowed []string, tokenNamespace string, hasTokenNamespace bool) bool {
-	if !transactionProviderNamespaceMatchesContext(provider, tokenNamespace, hasTokenNamespace) {
-		return false
-	}
-	for _, want := range allowed {
-		want = strings.TrimSpace(want)
-		switch want {
-		case "":
-			continue
-		case model:
-			return true
-		}
-		if provider.Name != "" && want == provider.Name+"/"+model {
-			return true
-		}
-		if provider.Name != "" && want == namespacedToolName(provider.Namespace, provider.Name)+"/"+model {
-			return true
-		}
-		if provider.Type != "" && want == provider.Type+"/"+model {
-			return true
-		}
-	}
-	return false
-}
-
-func transactionProviderNamespaceMatchesContext(provider transactionProviderInfo, tokenNamespace string, hasTokenNamespace bool) bool {
-	if !hasTokenNamespace {
-		return true
-	}
-	providerNamespace := strings.TrimSpace(provider.Namespace)
-	return providerNamespace == "" || providerNamespace == tokenNamespace
-}
-
-func transactionProviderDisplayName(provider transactionProviderInfo) string {
-	if provider.Name != "" {
-		return namespacedToolName(provider.Namespace, provider.Name)
-	}
-	return provider.Type
-}
-
-func workspaceGitRepo(workspace *corev1alpha1.WorkspaceConfig) string {
-	if workspace == nil {
-		return ""
-	}
-	return workspace.GitRepo
-}
-
 func validateChildDependencyNamespaces(txCtx map[string]string, child *corev1alpha1.Task, agentNamespace string, childCtx childTransactionContext) error {
 	want := strings.TrimSpace(txCtx["namespace"])
 	if want == "" {
@@ -814,34 +527,23 @@ func validateChildDependencyNamespaces(txCtx map[string]string, child *corev1alp
 }
 
 func validateChildWorkspaceSelectorConstraints(txCtx map[string]string, workspace *corev1alpha1.WorkspaceConfig) error {
+	if workspace == nil {
+		workspace = &corev1alpha1.WorkspaceConfig{}
+	}
 	for _, constraint := range []struct {
 		key string
 		got string
 	}{
-		{key: "repo", got: workspaceGitRepo(workspace)},
-		{key: branchField, got: workspaceBranch(workspace)},
-		{key: refField, got: workspaceRef(workspace)},
+		{key: "repo", got: workspace.GitRepo},
+		{key: branchField, got: workspace.Branch},
+		{key: refField, got: workspace.Ref},
 	} {
 		if want := strings.TrimSpace(txCtx[constraint.key]); want != "" && constraint.got != want {
 			return fmt.Errorf("child task workspace %s %q does not match transaction context %q", constraint.key, constraint.got, want)
 		}
 	}
-	if strings.TrimSpace(txCtx[branchField]) != "" && strings.TrimSpace(txCtx[refField]) == "" && workspaceRef(workspace) != "" {
-		return fmt.Errorf("child task workspace ref %q overrides the branch constrained by transaction context", workspaceRef(workspace))
+	if strings.TrimSpace(txCtx[branchField]) != "" && strings.TrimSpace(txCtx[refField]) == "" && workspace.Ref != "" {
+		return fmt.Errorf("child task workspace ref %q overrides the branch constrained by transaction context", workspace.Ref)
 	}
 	return nil
-}
-
-func workspaceBranch(workspace *corev1alpha1.WorkspaceConfig) string {
-	if workspace == nil {
-		return ""
-	}
-	return workspace.Branch
-}
-
-func workspaceRef(workspace *corev1alpha1.WorkspaceConfig) string {
-	if workspace == nil {
-		return ""
-	}
-	return workspace.Ref
 }

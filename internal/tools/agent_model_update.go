@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 )
 
 type agentModelUpdate struct {
@@ -135,7 +136,7 @@ func applyAgentModelUpdate(agent *corev1alpha1.Agent, update agentModelUpdate) e
 	if agent.Spec.Model == nil {
 		agent.Spec.Model = &corev1alpha1.ModelConfig{}
 	}
-	if isOpenCodeAgent(agent) {
+	if taskpolicy.IsOpenCodeAgent(agent) {
 		return applyOpenCodeModelUpdate(agent.Spec.Model, update)
 	}
 	applyCommonAgentModelUpdate(agent.Spec.Model, update)
@@ -227,8 +228,4 @@ func applyAgentModelControlUpdate(model *corev1alpha1.ModelConfig, update agentM
 		maxTokens := update.maxTokens
 		model.MaxTokens = &maxTokens
 	}
-}
-
-func isOpenCodeAgent(agent *corev1alpha1.Agent) bool {
-	return agent != nil && agent.Spec.Runtime != nil && agent.Spec.Runtime.Type == corev1alpha1.AgentRuntimeOpencode
 }

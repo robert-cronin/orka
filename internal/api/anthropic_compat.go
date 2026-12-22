@@ -22,6 +22,7 @@ import (
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
 	"github.com/orka-agents/orka/internal/llm"
 	"github.com/orka-agents/orka/internal/store"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	"github.com/orka-agents/orka/internal/tools"
 )
 
@@ -243,10 +244,10 @@ func (h *AnthropicCompatHandler) HandleMessages(c fiber.Ctx) error {
 	provider, model, providerInfo, err := h.resolver.ResolveWithInfo(ctx, ResolveOpts{
 		ModelStr:  req.Model,
 		Namespace: namespace,
-		AuthorizeProviderReference: func(provider ProviderResolutionInfo) error {
+		AuthorizeProviderReference: func(provider taskpolicy.Provider) error {
 			return authorizeContextTokenProviderReference(c, h.contextTokenAuthorization, "anthropicMessagesProviderReference", namespace, provider)
 		},
-		AuthorizeProviderUse: func(provider ProviderResolutionInfo, model string) error {
+		AuthorizeProviderUse: func(provider taskpolicy.Provider, model string) error {
 			if err := authorizeContextTokenProviderUse(c, h.contextTokenAuthorization, "anthropicMessages", namespace, provider, model); err != nil {
 				return err
 			}
@@ -399,7 +400,7 @@ func (h *AnthropicCompatHandler) HandleListModels(c fiber.Ctx) error {
 
 	for _, p := range providerList.Items {
 		if p.Spec.DefaultModel != "" {
-			if !contextTokenAllowsListedProviderModel(c, h.contextTokenAuthorization, "anthropicListModels", namespace, providerResolutionInfo(&p), p.Spec.DefaultModel) {
+			if !contextTokenAllowsListedProviderModel(c, h.contextTokenAuthorization, "anthropicListModels", namespace, taskpolicy.ProviderFor(&p), p.Spec.DefaultModel) {
 				continue
 			}
 			modelID := fmt.Sprintf("%s/%s", p.Name, p.Spec.DefaultModel)

@@ -21,12 +21,11 @@ import (
 	"github.com/orka-agents/orka/internal/llm"
 	"github.com/orka-agents/orka/internal/metrics"
 	"github.com/orka-agents/orka/internal/redact"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	toolspkg "github.com/orka-agents/orka/internal/tools"
 	"github.com/orka-agents/orka/internal/tracing"
 	"github.com/orka-agents/orka/internal/workerenv"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -233,10 +232,10 @@ type contextTokenTaskCreateAuthorizationContext struct {
 	AgentName           string
 	AgentNamespace      string
 	Provider            *corev1alpha1.Provider
-	ProviderRef         ProviderResolutionInfo
-	EffectiveProvider   ProviderResolutionInfo
+	ProviderRef         taskpolicy.Provider
+	EffectiveProvider   taskpolicy.Provider
 	EffectiveModel      string
-	Fallbacks           []contextTokenProviderModel
+	Fallbacks           []taskpolicy.ProviderModel
 	EffectiveAITools    []string
 	RuntimeAllowedTools []string
 	RuntimeAllowBash    bool
@@ -245,17 +244,12 @@ type contextTokenTaskCreateAuthorizationContext struct {
 
 type contextTokenAgentSpecAuthorizationContext struct {
 	Agent               *corev1alpha1.Agent
-	EffectiveProvider   ProviderResolutionInfo
+	EffectiveProvider   taskpolicy.Provider
 	EffectiveModel      string
-	Fallbacks           []contextTokenProviderModel
+	Fallbacks           []taskpolicy.ProviderModel
 	EffectiveAITools    []string
 	RuntimeAllowedTools []string
 	RuntimeAllowBash    bool
-}
-
-type contextTokenProviderModel struct {
-	Provider ProviderResolutionInfo
-	Model    string
 }
 
 func defaultScopes(value, fallback string) []string {
@@ -782,7 +776,7 @@ func contextTokenTaskIdentityFailures(token *ContextToken, namespace, taskName s
 		failures = append(failures, fmt.Sprintf("task name %q does not match token context %q", taskName, want))
 	}
 	if want, ok := contextString(token.TransactionContext, "task"); ok && strings.TrimSpace(taskName) != "" && !taskMatchesContext(namespace, taskName, want) {
-		failures = append(failures, fmt.Sprintf("task %q does not match token context %q", namespacedNameString(namespace, taskName), want))
+		failures = append(failures, fmt.Sprintf("task %q does not match token context %q", taskpolicy.QualifiedName(namespace, taskName), want))
 	}
 	return failures
 }
@@ -791,10 +785,10 @@ func taskMatchesContext(namespace, taskName, want string) bool {
 	if taskName == want {
 		return true
 	}
-	return strings.TrimSpace(namespace) != "" && namespacedNameString(namespace, taskName) == want
+	return strings.TrimSpace(namespace) != "" && taskpolicy.QualifiedName(namespace, taskName) == want
 }
 
-func authorizeContextTokenProviderUse(c fiber.Ctx, cfg ContextTokenAuthorizationConfig, action, namespace string, provider ProviderResolutionInfo, model string) error {
+func authorizeContextTokenProviderUse(c fiber.Ctx, cfg ContextTokenAuthorizationConfig, action, namespace string, provider taskpolicy.Provider, model string) error {
 	if !cfg.Enabled() {
 		return nil
 	}
@@ -811,7 +805,7 @@ func authorizeContextTokenProviderUse(c fiber.Ctx, cfg ContextTokenAuthorization
 	return handleContextTokenAuthorizationFailures(cfg, ui.ContextToken, action, failures)
 }
 
-func authorizeContextTokenProviderReference(c fiber.Ctx, cfg ContextTokenAuthorizationConfig, action, namespace string, provider ProviderResolutionInfo) error {
+func authorizeContextTokenProviderReference(c fiber.Ctx, cfg ContextTokenAuthorizationConfig, action, namespace string, provider taskpolicy.Provider) error {
 	if !cfg.Enabled() {
 		return nil
 	}
@@ -828,7 +822,7 @@ func authorizeContextTokenProviderReference(c fiber.Ctx, cfg ContextTokenAuthori
 	return handleContextTokenAuthorizationFailures(cfg, ui.ContextToken, action, failures)
 }
 
-func contextTokenAllowsListedProviderModel(c fiber.Ctx, cfg ContextTokenAuthorizationConfig, action, namespace string, provider ProviderResolutionInfo, model string) bool {
+func contextTokenAllowsListedProviderModel(c fiber.Ctx, cfg ContextTokenAuthorizationConfig, action, namespace string, provider taskpolicy.Provider, model string) bool {
 	if !cfg.Enabled() {
 		return true
 	}
@@ -951,11 +945,11 @@ func contextTokenAgentContextFailures(token *ContextToken, namespace, agentName 
 	if want, ok := contextString(token.TransactionContext, "namespace"); ok && namespace != want {
 		failures = append(failures, fmt.Sprintf("namespace %q does not match token context %q", namespace, want))
 	}
-	if want, ok := contextString(token.TransactionContext, "agent"); ok && !agentMatches(agentName, namespace, want) {
-		failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", namespacedNameString(namespace, agentName), want))
+	if want, ok := contextString(token.TransactionContext, "agent"); ok && !taskpolicy.AgentMatches(agentName, namespace, want) {
+		failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", taskpolicy.QualifiedName(namespace, agentName), want))
 	}
-	if allowed, ok := contextStringList(token.TransactionContext, "allowedAgents"); ok && !agentAllowed(agentName, namespace, allowed) {
-		failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", namespacedNameString(namespace, agentName)))
+	if allowed, ok := contextStringList(token.TransactionContext, "allowedAgents"); ok && !taskpolicy.AgentAllowed(agentName, namespace, allowed) {
+		failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", taskpolicy.QualifiedName(namespace, agentName)))
 	}
 	return failures
 }
@@ -966,13 +960,13 @@ func contextTokenAgentMutationFailures(token *ContextToken, namespace, agentName
 		failures = append(failures, fmt.Sprintf("namespace %q does not match token context %q", namespace, want))
 	}
 	if allowed, ok := contextStringList(token.TransactionContext, "allowedAgents"); ok {
-		if !agentAllowed(agentName, namespace, allowed) {
-			failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", namespacedNameString(namespace, agentName)))
+		if !taskpolicy.AgentAllowed(agentName, namespace, allowed) {
+			failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", taskpolicy.QualifiedName(namespace, agentName)))
 		}
 		return failures
 	}
-	if want, ok := contextString(token.TransactionContext, "agent"); ok && !agentMatches(agentName, namespace, want) {
-		failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", namespacedNameString(namespace, agentName), want))
+	if want, ok := contextString(token.TransactionContext, "agent"); ok && !taskpolicy.AgentMatches(agentName, namespace, want) {
+		failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", taskpolicy.QualifiedName(namespace, agentName), want))
 	}
 	return failures
 }
@@ -1033,20 +1027,20 @@ func contextTokenAuthorizationFailureReason(failures []string) string {
 	}
 }
 
-func contextTokenProviderUseFailures(token *ContextToken, cfg ContextTokenAuthorizationConfig, namespace string, provider ProviderResolutionInfo, model string) []string {
+func contextTokenProviderUseFailures(token *ContextToken, cfg ContextTokenAuthorizationConfig, namespace string, provider taskpolicy.Provider, model string) []string {
 	failures := contextTokenProviderReferenceFailures(token, cfg, namespace, provider)
 	tokenNamespace, hasTokenNamespace := contextString(token.TransactionContext, "namespace")
 	if want, ok := contextString(token.TransactionContext, "model"); ok && model != want {
 		failures = append(failures, fmt.Sprintf("model %q does not match token context %q", model, want))
 	}
-	if allowed, ok := contextStringList(token.TransactionContext, "allowedModels"); ok && !modelAllowed(provider, model, allowed, tokenNamespace, hasTokenNamespace) {
+	if allowed, ok := contextStringList(token.TransactionContext, "allowedModels"); ok && !provider.ModelAllowed(model, allowed, tokenNamespace, hasTokenNamespace) {
 		failures = append(failures, fmt.Sprintf("model %q is not allowed by token context", model))
 	}
 
 	return failures
 }
 
-func contextTokenProviderReferenceFailures(token *ContextToken, cfg ContextTokenAuthorizationConfig, namespace string, provider ProviderResolutionInfo) []string {
+func contextTokenProviderReferenceFailures(token *ContextToken, cfg ContextTokenAuthorizationConfig, namespace string, provider taskpolicy.Provider) []string {
 	failures := []string{}
 	if !hasAnyScope(token.Scopes, cfg.ProviderUseScopes) {
 		failures = append(failures, fmt.Sprintf("missing one of required scopes %q", strings.Join(cfg.ProviderUseScopes, ",")))
@@ -1057,14 +1051,14 @@ func contextTokenProviderReferenceFailures(token *ContextToken, cfg ContextToken
 		if namespace != tokenNamespace {
 			failures = append(failures, fmt.Sprintf("namespace %q does not match token context %q", namespace, tokenNamespace))
 		}
-		if !providerNamespaceMatchesContext(provider, tokenNamespace, hasTokenNamespace) {
+		if !provider.InTokenNamespace(tokenNamespace, hasTokenNamespace) {
 			failures = append(failures, fmt.Sprintf("provider namespace %q does not match token context %q", provider.Namespace, tokenNamespace))
 		}
 	}
-	if want, ok := contextString(token.TransactionContext, "provider"); ok && !providerMatches(provider, want, tokenNamespace, hasTokenNamespace) {
+	if want, ok := contextString(token.TransactionContext, "provider"); ok && !provider.Matches(want, tokenNamespace, hasTokenNamespace) {
 		failures = append(failures, fmt.Sprintf("provider %q is not allowed by token context", provider.Name))
 	}
-	if allowed, ok := contextStringList(token.TransactionContext, "allowedProviders"); ok && !providerAllowed(provider, allowed, tokenNamespace, hasTokenNamespace) {
+	if allowed, ok := contextStringList(token.TransactionContext, "allowedProviders"); ok && !provider.Allowed(allowed, tokenNamespace, hasTokenNamespace) {
 		failures = append(failures, fmt.Sprintf("provider %q is not allowed by token context", provider.Name))
 	}
 
@@ -1120,10 +1114,10 @@ func resolveContextTokenAgentSpecAuthorizationContext(ctx context.Context, reade
 			}
 		}
 	}
-	authzCtx.EffectiveProvider, authzCtx.EffectiveModel = contextTokenTaskCreateEffectiveProviderModel(CreateTaskRequest{}, agent, provider)
-	fallbacks, err := contextTokenTaskCreateFallbackProviderModels(ctx, reader, agent.Namespace, agent)
+	authzCtx.EffectiveProvider, authzCtx.EffectiveModel = taskpolicy.EffectiveProviderModel("", nil, agent, provider, taskpolicy.Provider{})
+	fallbacks, err := taskpolicy.FallbackProviderModels(ctx, reader, agent.Namespace, agent)
 	if err != nil {
-		return authzCtx, err
+		return authzCtx, fmt.Errorf("resolve %w", err)
 	}
 	authzCtx.Fallbacks = fallbacks
 	authzCtx.EffectiveAITools = contextTokenTaskCreateEffectiveAITools(CreateTaskRequest{}, agent)
@@ -1137,7 +1131,7 @@ func resolveContextTokenAgentSpecAuthorizationContext(ctx context.Context, reade
 		authzCtx.RuntimeAllowedTools = externalProfile.allowedTools
 		authzCtx.RuntimeAllowBash = externalProfile.allowBash
 	} else {
-		authzCtx.RuntimeAllowedTools, authzCtx.RuntimeAllowBash = contextTokenAgentRuntimeAuthorizationPolicy(agent)
+		authzCtx.RuntimeAllowedTools, authzCtx.RuntimeAllowBash = taskpolicy.EffectiveRuntimeTools(agent, nil, false)
 	}
 	return authzCtx, nil
 }
@@ -1147,11 +1141,11 @@ func contextTokenAgentSpecToolFailures(token *ContextToken, authzCtx contextToke
 	if !ok {
 		return nil
 	}
-	if authzCtx.Agent != nil && authzCtx.Agent.Spec.Runtime != nil && authzCtx.Agent.Spec.Runtime.Type == corev1alpha1.AgentRuntimeOpencode {
+	if taskpolicy.IsOpenCodeAgent(authzCtx.Agent) {
 		allowed = acp.NormalizeOpenCodeAuthorizationTools(allowed)
 	}
 	failures := []string{}
-	if authzCtx.Agent != nil && authzCtx.Agent.Spec.Runtime != nil && contextTokenRuntimeToolsUnrestricted(authzCtx.RuntimeAllowedTools) {
+	if authzCtx.Agent != nil && authzCtx.Agent.Spec.Runtime != nil && taskpolicy.ToolsUnrestricted(authzCtx.RuntimeAllowedTools) {
 		failures = append(failures, "agent runtime default tools are unrestricted while token context restricts allowedTools")
 	}
 	runtimeTools := append([]string{}, authzCtx.RuntimeAllowedTools...)
@@ -1212,13 +1206,13 @@ func resolveContextTokenTaskCreateAuthorizationContext(ctx context.Context, read
 		}
 	}
 
-	providerRef := contextTokenTaskCreateProviderRef(req, authzCtx.Agent)
+	providerRef := taskpolicy.ProviderReference(req.Type, req.AI, authzCtx.Agent)
 	if providerRef != nil && strings.TrimSpace(providerRef.Name) != "" {
 		providerNamespace := providerRef.Namespace
 		if providerNamespace == "" {
 			providerNamespace = namespace
 		}
-		authzCtx.ProviderRef = ProviderResolutionInfo{Name: providerRef.Name, Namespace: providerNamespace}
+		authzCtx.ProviderRef = taskpolicy.Provider{Name: providerRef.Name, Namespace: providerNamespace}
 		if reader != nil {
 			provider := &corev1alpha1.Provider{}
 			key := types.NamespacedName{Name: providerRef.Name, Namespace: providerNamespace}
@@ -1232,7 +1226,7 @@ func resolveContextTokenTaskCreateAuthorizationContext(ctx context.Context, read
 		}
 	}
 
-	authzCtx.EffectiveProvider, authzCtx.EffectiveModel = contextTokenTaskCreateEffectiveProviderModel(req, authzCtx.Agent, authzCtx.Provider)
+	authzCtx.EffectiveProvider, authzCtx.EffectiveModel = taskpolicy.EffectiveProviderModel(req.Type, req.AI, authzCtx.Agent, authzCtx.Provider, taskpolicy.Provider{})
 	externalProfile, err := resolveContextTokenExternalRuntimeProfile(ctx, reader, namespace, authzCtx.Agent)
 	if err != nil {
 		return authzCtx, err
@@ -1242,9 +1236,9 @@ func resolveContextTokenTaskCreateAuthorizationContext(ctx context.Context, read
 		authzCtx.EffectiveModel = externalProfile.model
 		authzCtx.RuntimeProviderKind = externalProfile.providerKind
 	}
-	authzCtx.Fallbacks, err = contextTokenTaskCreateFallbackProviderModels(ctx, reader, namespace, authzCtx.Agent)
+	authzCtx.Fallbacks, err = taskpolicy.FallbackProviderModels(ctx, reader, namespace, authzCtx.Agent)
 	if err != nil {
-		return authzCtx, err
+		return authzCtx, fmt.Errorf("resolve %w", err)
 	}
 	authzCtx.EffectiveAITools = contextTokenTaskCreateEffectiveAITools(req, authzCtx.Agent)
 	if externalProfile != nil {
@@ -1256,14 +1250,14 @@ func resolveContextTokenTaskCreateAuthorizationContext(ctx context.Context, read
 		authzCtx.RuntimeAllowedTools = externalProfile.allowedTools
 		authzCtx.RuntimeAllowBash = externalProfile.allowBash
 	} else {
-		authzCtx.RuntimeAllowedTools, authzCtx.RuntimeAllowBash = contextTokenTaskCreateEffectiveRuntimePolicy(req, authzCtx.Agent)
+		authzCtx.RuntimeAllowedTools, authzCtx.RuntimeAllowBash = taskpolicy.EffectiveRuntimeTools(authzCtx.Agent, req.AgentRuntime, taskpolicy.ReadIntent(req.Workspace))
 	}
 
 	return authzCtx, nil
 }
 
 type contextTokenExternalRuntimeProfile struct {
-	provider               ProviderResolutionInfo
+	provider               taskpolicy.Provider
 	providerKind           string
 	model                  string
 	registeredAllowedTools []string
@@ -1315,7 +1309,7 @@ func resolveContextTokenExternalRuntimeProfile(
 		return nil, fmt.Errorf("external AgentRuntime %q capabilities.mcpPolicy tool lists must be explicit", runtimeName)
 	}
 	return &contextTokenExternalRuntimeProfile{
-		provider:               ProviderResolutionInfo{Type: providerKind},
+		provider:               taskpolicy.Provider{Type: providerKind},
 		providerKind:           providerKind,
 		model:                  model,
 		registeredAllowedTools: contextTokenSortedUniqueToolNames(policy.AllowedTools),
@@ -1326,101 +1320,6 @@ func resolveContextTokenExternalRuntimeProfile(
 			policy.AllowedTools, policy.DisallowedTools, policy.AllowBash,
 		),
 	}, nil
-}
-
-func contextTokenTaskCreateFallbackProviderModels(ctx context.Context, reader client.Reader, namespace string, agent *corev1alpha1.Agent) ([]contextTokenProviderModel, error) {
-	if reader == nil || agent == nil || agent.Spec.Model == nil || len(agent.Spec.Model.Fallbacks) == 0 {
-		return nil, nil
-	}
-	fallbacks := make([]contextTokenProviderModel, 0, len(agent.Spec.Model.Fallbacks))
-	for _, fb := range agent.Spec.Model.Fallbacks {
-		if strings.TrimSpace(fb.ProviderRef) == "" {
-			continue
-		}
-		provider := &corev1alpha1.Provider{}
-		if err := reader.Get(ctx, types.NamespacedName{Name: fb.ProviderRef, Namespace: namespace}, provider); err != nil {
-			return nil, fmt.Errorf("resolve fallback provider %q in namespace %q: %w", fb.ProviderRef, namespace, err)
-		}
-		model := strings.TrimSpace(fb.Model)
-		if model == "" {
-			model = provider.Spec.DefaultModel
-		}
-		fallbacks = append(fallbacks, contextTokenProviderModel{
-			Provider: providerResolutionInfo(provider),
-			Model:    model,
-		})
-	}
-	return fallbacks, nil
-}
-
-func contextTokenTaskCreateProviderRef(req CreateTaskRequest, agent *corev1alpha1.Agent) *corev1alpha1.ProviderReference {
-	if contextTokenOpenCodeAgentTask(req, agent) {
-		return nil
-	}
-	if req.AI != nil && req.AI.ProviderRef != nil {
-		return req.AI.ProviderRef
-	}
-	if agent != nil && agent.Spec.ProviderRef != nil {
-		return agent.Spec.ProviderRef
-	}
-	return nil
-}
-
-func contextTokenTaskCreateEffectiveProviderModel(req CreateTaskRequest, agent *corev1alpha1.Agent, provider *corev1alpha1.Provider) (ProviderResolutionInfo, string) {
-	providerInfo := ProviderResolutionInfo{}
-	model := ""
-	openCodeAgent := contextTokenOpenCodeAgent(agent)
-	openCodeAgentTask := contextTokenOpenCodeAgentTask(req, agent)
-
-	if provider != nil && !openCodeAgent {
-		providerInfo = providerResolutionInfo(provider)
-		model = provider.Spec.DefaultModel
-	}
-
-	if agent != nil && agent.Spec.Model != nil {
-		if openCodeAgent {
-			providerInfo = ProviderResolutionInfo{Type: contextTokenOpenCodeModelProvider(agent)}
-		} else if strings.TrimSpace(agent.Spec.Model.Provider) != "" {
-			providerInfo = ProviderResolutionInfo{Type: agent.Spec.Model.Provider}
-		}
-		if strings.TrimSpace(agent.Spec.Model.Name) != "" {
-			model = agent.Spec.Model.Name
-		}
-	}
-
-	if req.AI != nil && !openCodeAgentTask {
-		if strings.TrimSpace(req.AI.Provider) != "" {
-			providerInfo = ProviderResolutionInfo{Type: req.AI.Provider}
-		}
-		if strings.TrimSpace(req.AI.Model) != "" {
-			model = req.AI.Model
-		}
-	}
-
-	if provider != nil && !openCodeAgent {
-		providerInfo = providerResolutionInfo(provider)
-	}
-
-	return providerInfo, model
-}
-
-func contextTokenOpenCodeAgentTask(req CreateTaskRequest, agent *corev1alpha1.Agent) bool {
-	return req.Type == corev1alpha1.TaskTypeAgent && contextTokenOpenCodeAgent(agent)
-}
-
-func contextTokenOpenCodeAgent(agent *corev1alpha1.Agent) bool {
-	return agent != nil && agent.Spec.Runtime != nil && agent.Spec.Runtime.Type == corev1alpha1.AgentRuntimeOpencode
-}
-
-func contextTokenOpenCodeModelProvider(agent *corev1alpha1.Agent) string {
-	if !contextTokenOpenCodeAgent(agent) || agent.Spec.Model == nil {
-		return ""
-	}
-	provider, model, ok := strings.Cut(strings.TrimSpace(agent.Spec.Model.Name), "/")
-	if !ok || strings.TrimSpace(model) == "" {
-		return ""
-	}
-	return strings.TrimSpace(provider)
 }
 
 func contextTokenTaskCreateEffectiveAITools(req CreateTaskRequest, agent *corev1alpha1.Agent) []string {
@@ -1446,84 +1345,6 @@ func contextTokenTaskCreateAIToolTask(req CreateTaskRequest) *corev1alpha1.Task 
 	task.Labels = req.Metadata.Labels
 	task.Annotations = annotations
 	return task
-}
-
-func contextTokenAgentRuntimeAllowedTools(agent *corev1alpha1.Agent) []string {
-	if agent == nil || agent.Spec.Runtime == nil {
-		return nil
-	}
-	runtime := agent.Spec.Runtime
-	if runtime.Type == corev1alpha1.AgentRuntimeOpencode && runtime.DefaultAllowedTools == nil {
-		return acp.OpenCodeDefaultAllowedTools()
-	}
-	if runtime.DefaultAllowedTools != nil {
-		return append([]string{}, runtime.DefaultAllowedTools...)
-	}
-	return nil
-}
-
-func contextTokenAgentRuntimeAllowBash(agent *corev1alpha1.Agent) bool {
-	allowBash := true
-	if agent != nil && agent.Spec.Runtime != nil && agent.Spec.Runtime.DefaultAllowBash != nil {
-		allowBash = *agent.Spec.Runtime.DefaultAllowBash
-	}
-	return allowBash
-}
-
-func contextTokenAgentRuntimeAuthorizationPolicy(agent *corev1alpha1.Agent) ([]string, bool) {
-	allowedTools := contextTokenAgentRuntimeAllowedTools(agent)
-	allowBash := contextTokenAgentRuntimeAllowBash(agent)
-	if agent == nil || agent.Spec.Runtime == nil {
-		return allowedTools, allowBash
-	}
-	if agent.Spec.Runtime.Type != corev1alpha1.AgentRuntimeOpencode {
-		if len(allowedTools) > 0 && !hasNonEmptyToolNames(allowedTools) {
-			return allowedTools, allowBash
-		}
-		allowedTools, _, allowBash = acp.NormalizeBuiltInRuntimeToolPolicy(
-			string(agent.Spec.Runtime.Type), allowedTools, nil, allowBash,
-		)
-		allowedTools = acp.BuiltInRuntimeEffectiveAllowedTools(allowedTools, nil, allowBash)
-		allowBash = acp.BuiltInRuntimeEffectiveAllowBash(allowedTools, nil, allowBash)
-		return allowedTools, allowBash
-	}
-	allowedTools, disallowedTools, allowBash := acp.NormalizeOpenCodeToolPolicy(false, allowedTools, nil, allowBash)
-	allowedTools = acp.OpenCodeEffectiveAllowedTools(allowedTools, disallowedTools, allowBash)
-	return allowedTools, allowBash && slices.Contains(allowedTools, "bash")
-}
-
-func contextTokenTaskCreateEffectiveRuntimePolicy(req CreateTaskRequest, agent *corev1alpha1.Agent) ([]string, bool) {
-	allowedTools := contextTokenAgentRuntimeAllowedTools(agent)
-	if req.AgentRuntime != nil && req.AgentRuntime.AllowedTools != nil {
-		allowedTools = append([]string{}, req.AgentRuntime.AllowedTools...)
-	}
-	allowBash := contextTokenAgentRuntimeAllowBash(agent)
-	disallowedTools := []string(nil)
-	if req.AgentRuntime != nil && req.AgentRuntime.AllowBash != nil {
-		allowBash = *req.AgentRuntime.AllowBash
-	}
-	if req.AgentRuntime != nil {
-		disallowedTools = append(disallowedTools, req.AgentRuntime.DisallowedTools...)
-	}
-	if agent == nil || agent.Spec.Runtime == nil {
-		return allowedTools, allowBash
-	}
-	if agent.Spec.Runtime.Type != corev1alpha1.AgentRuntimeOpencode {
-		if len(allowedTools) > 0 && !hasNonEmptyToolNames(allowedTools) {
-			return allowedTools, allowBash
-		}
-		allowedTools, disallowedTools, allowBash = acp.NormalizeBuiltInRuntimeToolPolicy(
-			string(agent.Spec.Runtime.Type), allowedTools, disallowedTools, allowBash,
-		)
-		allowedTools = acp.BuiltInRuntimeEffectiveAllowedTools(allowedTools, disallowedTools, allowBash)
-		allowBash = acp.BuiltInRuntimeEffectiveAllowBash(allowedTools, disallowedTools, allowBash)
-		return allowedTools, allowBash
-	}
-	workspace := taskRequestWorkspace(req)
-	readIntent := workspace == nil || workspace.Intent == "" || workspace.Intent == corev1alpha1.WorkspaceIntentRead
-	allowedTools, disallowedTools, allowBash = acp.NormalizeOpenCodeToolPolicy(readIntent, allowedTools, disallowedTools, allowBash)
-	allowedTools = acp.OpenCodeEffectiveAllowedTools(allowedTools, disallowedTools, allowBash)
-	return allowedTools, allowBash && slices.Contains(allowedTools, "bash")
 }
 
 func contextTokenSortedUniqueToolNames(values []string) []string {
@@ -1623,7 +1444,7 @@ func contextTokenTaskToolCredentialFailures(
 			}
 			return nil, fmt.Errorf("resolve OutboundAccessPolicy %q: %w", policyName, err)
 		}
-		if !outboundAccessPolicyReadyForContextAuthorization(policy) {
+		if !taskpolicy.OutboundAccessPolicyReady(policy) {
 			failures = append(failures, fmt.Sprintf("Tool %q references unresolved OutboundAccessPolicy %q", toolName, policyName))
 			continue
 		}
@@ -1655,22 +1476,6 @@ func contextTokenTaskToolCredentialFailures(
 		}
 	}
 	return failures, nil
-}
-
-func outboundAccessPolicyReadyForContextAuthorization(policy *corev1alpha1.OutboundAccessPolicy) bool {
-	if policy == nil || !policy.DeletionTimestamp.IsZero() || policy.Status.ObservedGeneration != policy.Generation {
-		return false
-	}
-	for _, conditionType := range []string{
-		corev1alpha1.OutboundAccessPolicyConditionAccepted,
-		corev1alpha1.OutboundAccessPolicyConditionResolvedRefs,
-	} {
-		condition := meta.FindStatusCondition(policy.Status.Conditions, conditionType)
-		if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != policy.Generation {
-			return false
-		}
-	}
-	return true
 }
 
 func outboundAccessUsesServiceAccount(direct *corev1alpha1.DirectOutboundAccess) bool {
@@ -1717,7 +1522,7 @@ func collectOutboundTLSCredentialSecret(names map[string]struct{}, tlsConfig *co
 func contextTokenTaskCreateFailures(token *ContextToken, cfg ContextTokenAuthorizationConfig, authzCtx contextTokenTaskCreateAuthorizationContext) []string {
 	failures := contextTokenTaskCreateScopeFailures(token, cfg)
 	failures = append(failures, contextTokenMemoryConsolidationFailures(token, cfg, authzCtx.Request)...)
-	failures = append(failures, contextTokenWorkspaceCredentialFailures(token, cfg, taskRequestWorkspace(authzCtx.Request))...)
+	failures = append(failures, contextTokenWorkspaceCredentialFailures(token, cfg, authzCtx.Request.Workspace)...)
 	failures = append(failures, contextTokenTaskContextFailures(token, authzCtx, true)...)
 	return failures
 }
@@ -1806,15 +1611,15 @@ func contextTokenTaskContextFailures(token *ContextToken, authzCtx contextTokenT
 		failures = append(failures, fmt.Sprintf("task type %q does not match token context %q", req.Type, want))
 	}
 	if want, ok := contextString(token.TransactionContext, "agent"); ok {
-		if !agentMatches(authzCtx.AgentName, authzCtx.AgentNamespace, want) {
-			failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", namespacedNameString(authzCtx.AgentNamespace, authzCtx.AgentName), want))
+		if !taskpolicy.AgentMatches(authzCtx.AgentName, authzCtx.AgentNamespace, want) {
+			failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", taskpolicy.QualifiedName(authzCtx.AgentNamespace, authzCtx.AgentName), want))
 		}
 	}
 	if allowed, ok := contextStringList(token.TransactionContext, "allowedAgents"); ok {
 		if authzCtx.AgentName == "" {
 			failures = append(failures, "task does not specify an agent allowed by token context")
-		} else if !agentAllowed(authzCtx.AgentName, authzCtx.AgentNamespace, allowed) {
-			failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", namespacedNameString(authzCtx.AgentNamespace, authzCtx.AgentName)))
+		} else if !taskpolicy.AgentAllowed(authzCtx.AgentName, authzCtx.AgentNamespace, allowed) {
+			failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", taskpolicy.QualifiedName(authzCtx.AgentNamespace, authzCtx.AgentName)))
 		}
 	}
 	failures = append(failures, contextTokenProviderModelConstraintFailures(token, authzCtx.EffectiveProvider, authzCtx.EffectiveModel, tokenNamespace, hasTokenNamespace, "")...)
@@ -1822,37 +1627,40 @@ func contextTokenTaskContextFailures(token *ContextToken, authzCtx contextTokenT
 		failures = append(failures, contextTokenProviderModelConstraintFailures(token, fb.Provider, fb.Model, tokenNamespace, hasTokenNamespace, "fallback ")...)
 	}
 
-	failures = append(failures, contextTokenWorkspaceFailures(token, taskRequestWorkspace(req))...)
+	failures = append(failures, contextTokenWorkspaceFailures(token, req.Workspace)...)
 	failures = append(failures, contextTokenTaskToolFailures(token, authzCtx)...)
 
 	return failures
 }
 
-func contextTokenProviderModelConstraintFailures(token *ContextToken, provider ProviderResolutionInfo, model, tokenNamespace string, hasTokenNamespace bool, prefix string) []string {
+func contextTokenProviderModelConstraintFailures(token *ContextToken, provider taskpolicy.Provider, model, tokenNamespace string, hasTokenNamespace bool, prefix string) []string {
 	failures := []string{}
-	if want, ok := contextString(token.TransactionContext, "provider"); ok && !providerMatches(provider, want, tokenNamespace, hasTokenNamespace) {
-		failures = append(failures, fmt.Sprintf("%sprovider %q is not allowed by token context", prefix, providerDisplayName(provider)))
+	if want, ok := contextString(token.TransactionContext, "provider"); ok && !provider.Matches(want, tokenNamespace, hasTokenNamespace) {
+		failures = append(failures, fmt.Sprintf("%sprovider %q is not allowed by token context", prefix, provider.DisplayName()))
 	}
-	if allowed, ok := contextStringList(token.TransactionContext, "allowedProviders"); ok && !providerAllowed(provider, allowed, tokenNamespace, hasTokenNamespace) {
-		failures = append(failures, fmt.Sprintf("%sprovider %q is not allowed by token context", prefix, providerDisplayName(provider)))
+	if allowed, ok := contextStringList(token.TransactionContext, "allowedProviders"); ok && !provider.Allowed(allowed, tokenNamespace, hasTokenNamespace) {
+		failures = append(failures, fmt.Sprintf("%sprovider %q is not allowed by token context", prefix, provider.DisplayName()))
 	}
 	if want, ok := contextString(token.TransactionContext, "model"); ok && model != want {
 		failures = append(failures, fmt.Sprintf("%smodel %q does not match token context %q", prefix, model, want))
 	}
-	if allowed, ok := contextStringList(token.TransactionContext, "allowedModels"); ok && !modelAllowed(provider, model, allowed, tokenNamespace, hasTokenNamespace) {
+	if allowed, ok := contextStringList(token.TransactionContext, "allowedModels"); ok && !provider.ModelAllowed(model, allowed, tokenNamespace, hasTokenNamespace) {
 		failures = append(failures, fmt.Sprintf("%smodel %q is not allowed by token context", prefix, model))
 	}
 	return failures
 }
 
 func contextTokenWorkspaceFailures(token *ContextToken, workspace *corev1alpha1.WorkspaceConfig) []string {
+	if workspace == nil {
+		workspace = &corev1alpha1.WorkspaceConfig{}
+	}
 	failures := []string{}
-	if want, ok := contextString(token.TransactionContext, "repo"); ok && workspaceGitRepo(workspace) != want {
-		failures = append(failures, fmt.Sprintf("workspace repo %q does not match token context %q", workspaceGitRepo(workspace), want))
+	if want, ok := contextString(token.TransactionContext, "repo"); ok && workspace.GitRepo != want {
+		failures = append(failures, fmt.Sprintf("workspace repo %q does not match token context %q", workspace.GitRepo, want))
 	}
 
-	gotBranch := workspaceBranch(workspace)
-	gotRef := workspaceRef(workspace)
+	gotBranch := workspace.Branch
+	gotRef := workspace.Ref
 	wantRef, hasWantRef := contextString(token.TransactionContext, "ref")
 	if want, ok := contextString(token.TransactionContext, "branch"); ok {
 		refOnlyWorkspaceMatches := gotBranch == "" && hasWantRef && gotRef == wantRef
@@ -1874,11 +1682,11 @@ func contextTokenTaskToolFailures(token *ContextToken, authzCtx contextTokenTask
 	if !ok {
 		return nil
 	}
-	if authzCtx.Agent != nil && authzCtx.Agent.Spec.Runtime != nil && authzCtx.Agent.Spec.Runtime.Type == corev1alpha1.AgentRuntimeOpencode {
+	if taskpolicy.IsOpenCodeAgent(authzCtx.Agent) {
 		allowed = acp.NormalizeOpenCodeAuthorizationTools(allowed)
 	}
 	failures := []string{}
-	if authzCtx.Request.Type == corev1alpha1.TaskTypeAgent && contextTokenRuntimeToolsUnrestricted(authzCtx.RuntimeAllowedTools) {
+	if authzCtx.Request.Type == corev1alpha1.TaskTypeAgent && taskpolicy.ToolsUnrestricted(authzCtx.RuntimeAllowedTools) {
 		failures = append(failures, "agent runtime tools are unrestricted by task or agent while token context restricts allowedTools")
 	}
 	runtimeTools := contextTokenRuntimeToolConstraints(authzCtx)
@@ -1925,7 +1733,7 @@ func contextTokenNativeRuntimeToolName(authzCtx contextTokenTaskCreateAuthorizat
 			}
 			return acp.IsBuiltInRuntimeNativeTool(authzCtx.RuntimeProviderKind, base)
 		}
-		brokeredOverride := authzCtx.Request.AgentRuntime != nil && hasNonEmptyToolNames(authzCtx.Request.AgentRuntime.AllowedTools)
+		brokeredOverride := authzCtx.Request.AgentRuntime != nil && taskpolicy.HasToolNames(authzCtx.Request.AgentRuntime.AllowedTools)
 		if !brokeredOverride {
 			return true
 		}
@@ -1942,7 +1750,7 @@ func contextTokenNativeRuntimeToolName(authzCtx contextTokenTaskCreateAuthorizat
 	}
 	if runtime != nil && runtime.Type != "" {
 		return slices.Contains(toolspkg.BrokeredBuiltInToolNames(), base) ||
-			contextTokenBuiltInRuntimeNativeToolName(runtime.Type, base)
+			acp.IsBuiltInRuntimeNativeTool(string(runtime.Type), base)
 	}
 	if slices.Contains(toolspkg.CoordinationToolNames(), base) {
 		return true
@@ -1953,10 +1761,6 @@ func contextTokenNativeRuntimeToolName(authzCtx contextTokenTaskCreateAuthorizat
 	default:
 		return false
 	}
-}
-
-func contextTokenBuiltInRuntimeNativeToolName(runtimeType corev1alpha1.AgentRuntimeType, name string) bool {
-	return acp.IsBuiltInRuntimeNativeTool(string(runtimeType), name)
 }
 
 func contextTokenRuntimeToolConstraints(authzCtx contextTokenTaskCreateAuthorizationContext) []string {
@@ -1971,16 +1775,6 @@ func contextTokenRuntimeToolConstraints(authzCtx contextTokenTaskCreateAuthoriza
 		runtimeTools = append(runtimeTools, "Bash")
 	}
 	return runtimeTools
-}
-
-func hasNonEmptyToolNames(tools []string) bool {
-	return slices.ContainsFunc(tools, func(tool string) bool {
-		return strings.TrimSpace(tool) != ""
-	})
-}
-
-func contextTokenRuntimeToolsUnrestricted(tools []string) bool {
-	return tools == nil || (len(tools) > 0 && !hasNonEmptyToolNames(tools))
 }
 
 func contextTokenTaskCreateNamespaceFailures(authzCtx contextTokenTaskCreateAuthorizationContext, tokenNamespace string) []string {
@@ -2002,7 +1796,7 @@ func contextTokenTaskDependencyNamespaceFailures(authzCtx contextTokenTaskCreate
 	if authzCtx.ProviderRef.Name != "" {
 		providerNamespaceInfo = authzCtx.ProviderRef
 	}
-	if !providerNamespaceMatchesContext(providerNamespaceInfo, tokenNamespace, true) {
+	if !providerNamespaceInfo.InTokenNamespace(tokenNamespace, true) {
 		failures = append(failures, fmt.Sprintf("provider namespace %q does not match token context %q", providerNamespaceInfo.Namespace, tokenNamespace))
 	}
 
@@ -2138,99 +1932,6 @@ func anthropicContextTokenAuthorizationError(c fiber.Ctx, err error) error {
 	return err
 }
 
-func agentAllowed(name, namespace string, allowed []string) bool {
-	for _, want := range allowed {
-		if agentMatches(name, namespace, want) {
-			return true
-		}
-	}
-	return false
-}
-
-func agentMatches(name, namespace, want string) bool {
-	want = strings.TrimSpace(want)
-	if want == "" || strings.TrimSpace(name) == "" {
-		return false
-	}
-	return name == want || namespacedNameString(namespace, name) == want
-}
-
-func namespacedNameString(namespace, name string) string {
-	if namespace == "" {
-		return name
-	}
-	if name == "" {
-		return ""
-	}
-	return namespace + "/" + name
-}
-
-func providerDisplayName(provider ProviderResolutionInfo) string {
-	if provider.Name != "" {
-		return namespacedNameString(provider.Namespace, provider.Name)
-	}
-	return provider.Type
-}
-
-func providerAllowed(provider ProviderResolutionInfo, allowed []string, tokenNamespace string, hasTokenNamespace bool) bool {
-	for _, want := range allowed {
-		if providerMatches(provider, want, tokenNamespace, hasTokenNamespace) {
-			return true
-		}
-	}
-	return false
-}
-
-func providerMatches(provider ProviderResolutionInfo, want string, tokenNamespace string, hasTokenNamespace bool) bool {
-	want = strings.TrimSpace(want)
-	if want == "" {
-		return false
-	}
-	if !providerNamespaceMatchesContext(provider, tokenNamespace, hasTokenNamespace) {
-		return false
-	}
-	if provider.Name != "" && namespacedNameString(provider.Namespace, provider.Name) == want {
-		return true
-	}
-	if provider.Name != "" && provider.Name == want {
-		return true
-	}
-	return provider.Type != "" && provider.Type == want
-}
-
-func modelAllowed(provider ProviderResolutionInfo, model string, allowed []string, tokenNamespace string, hasTokenNamespace bool) bool {
-	if !providerNamespaceMatchesContext(provider, tokenNamespace, hasTokenNamespace) {
-		return false
-	}
-	for _, want := range allowed {
-		want = strings.TrimSpace(want)
-		switch want {
-		case "":
-			continue
-		case model:
-			return true
-		}
-		if provider.Name != "" && want == provider.Name+"/"+model {
-			return true
-		}
-		if provider.Name != "" && want == namespacedNameString(provider.Namespace, provider.Name)+"/"+model {
-			return true
-		}
-		if provider.Type != "" && want == provider.Type+"/"+model {
-			return true
-		}
-	}
-	return false
-}
-
-func providerNamespaceMatchesContext(provider ProviderResolutionInfo, tokenNamespace string, hasTokenNamespace bool) bool {
-	if !hasTokenNamespace {
-		return true
-	}
-	providerNamespace := strings.TrimSpace(provider.Namespace)
-	return providerNamespace == "" || providerNamespace == tokenNamespace
-}
-
 func toolNamesAllowed(tools []string, allowed []string) bool {
 	for _, tool := range tools {
 		if tool == "" {
@@ -2341,29 +2042,4 @@ func contextValueStringSlice(value any) ([]string, bool) {
 		out = append(out, rv.Index(i).String())
 	}
 	return out, true
-}
-
-func taskRequestWorkspace(req CreateTaskRequest) *corev1alpha1.WorkspaceConfig {
-	return req.Workspace
-}
-
-func workspaceGitRepo(workspace *corev1alpha1.WorkspaceConfig) string {
-	if workspace == nil {
-		return ""
-	}
-	return workspace.GitRepo
-}
-
-func workspaceBranch(workspace *corev1alpha1.WorkspaceConfig) string {
-	if workspace == nil {
-		return ""
-	}
-	return workspace.Branch
-}
-
-func workspaceRef(workspace *corev1alpha1.WorkspaceConfig) string {
-	if workspace == nil {
-		return ""
-	}
-	return workspace.Ref
 }

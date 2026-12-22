@@ -23,6 +23,7 @@ import (
 	"github.com/orka-agents/orka/internal/metrics"
 	"github.com/orka-agents/orka/internal/security"
 	"github.com/orka-agents/orka/internal/store"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	"github.com/orka-agents/orka/internal/tools"
 )
 
@@ -1852,11 +1853,11 @@ func contextTokenSecurityScanFailures(token *ContextToken, scan *corev1alpha1.Re
 	if agentNamespace == "" {
 		agentNamespace = scan.Namespace
 	}
-	if want, ok := contextString(token.TransactionContext, "agent"); ok && !agentMatches(agentRef.Name, agentNamespace, want) {
-		failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", namespacedNameString(agentNamespace, agentRef.Name), want))
+	if want, ok := contextString(token.TransactionContext, "agent"); ok && !taskpolicy.AgentMatches(agentRef.Name, agentNamespace, want) {
+		failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", taskpolicy.QualifiedName(agentNamespace, agentRef.Name), want))
 	}
-	if allowed, ok := contextStringList(token.TransactionContext, "allowedAgents"); ok && !agentAllowed(agentRef.Name, agentNamespace, allowed) {
-		failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", namespacedNameString(agentNamespace, agentRef.Name)))
+	if allowed, ok := contextStringList(token.TransactionContext, "allowedAgents"); ok && !taskpolicy.AgentAllowed(agentRef.Name, agentNamespace, allowed) {
+		failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", taskpolicy.QualifiedName(agentNamespace, agentRef.Name)))
 	}
 	return failures
 }

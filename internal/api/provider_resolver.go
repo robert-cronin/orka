@@ -21,6 +21,7 @@ import (
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
 	"github.com/orka-agents/orka/internal/llm"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 )
 
 type ProviderResolver struct {
@@ -36,14 +37,8 @@ type ResolveOpts struct {
 	Namespace                  string
 	RequireModel               bool
 	RequireExplicitProvider    bool
-	AuthorizeProviderReference func(ProviderResolutionInfo) error
-	AuthorizeProviderUse       func(ProviderResolutionInfo, string) error
-}
-
-type ProviderResolutionInfo struct {
-	Name      string
-	Namespace string
-	Type      string
+	AuthorizeProviderReference func(taskpolicy.Provider) error
+	AuthorizeProviderUse       func(taskpolicy.Provider, string) error
 }
 
 func NewProviderResolver(c client.Client, config ChatConfig) *ProviderResolver {
@@ -55,14 +50,14 @@ func (r *ProviderResolver) Resolve(ctx context.Context, opts ResolveOpts) (llm.P
 	return provider, model, err
 }
 
-func (r *ProviderResolver) ResolveWithInfo(ctx context.Context, opts ResolveOpts) (llm.Provider, string, ProviderResolutionInfo, error) {
+func (r *ProviderResolver) ResolveWithInfo(ctx context.Context, opts ResolveOpts) (llm.Provider, string, taskpolicy.Provider, error) {
 	if opts.AgentRef != "" || opts.ProviderName != "" {
 		return r.resolveFromExplicit(ctx, opts)
 	}
 	return r.resolveFromModelStr(ctx, opts)
 }
 
-func (r *ProviderResolver) resolveFromExplicit(ctx context.Context, opts ResolveOpts) (llm.Provider, string, ProviderResolutionInfo, error) {
+func (r *ProviderResolver) resolveFromExplicit(ctx context.Context, opts ResolveOpts) (llm.Provider, string, taskpolicy.Provider, error) {
 	var model string
 	var providerCRD *corev1alpha1.Provider
 	var providerName string
@@ -70,7 +65,7 @@ func (r *ProviderResolver) resolveFromExplicit(ctx context.Context, opts Resolve
 	if opts.AgentRef != "" {
 		agent := &corev1alpha1.Agent{}
 		if err := r.client.Get(ctx, types.NamespacedName{Name: opts.AgentRef, Namespace: opts.Namespace}, agent); err != nil {
-			return nil, "", ProviderResolutionInfo{}, fmt.Errorf("agent %q not found: %w", opts.AgentRef, err)
+			return nil, "", taskpolicy.Provider{}, fmt.Errorf("agent %q not found: %w", opts.AgentRef, err)
 		}
 		if agent.Spec.Model != nil && agent.Spec.Model.Name != "" {
 			model = agent.Spec.Model.Name
@@ -82,7 +77,7 @@ func (r *ProviderResolver) resolveFromExplicit(ctx context.Context, opts Resolve
 
 	if opts.ProviderName != "" {
 		if providerName != "" && providerName != opts.ProviderName {
-			return nil, "", ProviderResolutionInfo{}, fmt.Errorf("agent %q is bound to a different provider; omit the provider or choose an agent without a providerRef", opts.AgentRef)
+			return nil, "", taskpolicy.Provider{}, fmt.Errorf("agent %q is bound to a different provider; omit the provider or choose an agent without a providerRef", opts.AgentRef)
 		}
 		providerName = opts.ProviderName
 	}
@@ -91,25 +86,25 @@ func (r *ProviderResolver) resolveFromExplicit(ctx context.Context, opts Resolve
 		p, err := r.LookupProvider(ctx, providerName, opts.Namespace)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
-				if authErr := authorizeProviderReference(opts, ProviderResolutionInfo{Name: providerName, Namespace: opts.Namespace}); authErr != nil {
-					return nil, "", ProviderResolutionInfo{}, authErr
+				if authErr := authorizeProviderReference(opts, taskpolicy.Provider{Name: providerName, Namespace: opts.Namespace}); authErr != nil {
+					return nil, "", taskpolicy.Provider{}, authErr
 				}
 			}
-			return nil, "", ProviderResolutionInfo{}, err
+			return nil, "", taskpolicy.Provider{}, err
 		}
-		if err := authorizeProviderReference(opts, providerResolutionInfo(p)); err != nil {
-			return nil, "", ProviderResolutionInfo{}, err
+		if err := authorizeProviderReference(opts, taskpolicy.ProviderFor(p)); err != nil {
+			return nil, "", taskpolicy.Provider{}, err
 		}
 		providerCRD = p
 	}
 	if providerCRD == nil && opts.RequireExplicitProvider {
-		return nil, "", ProviderResolutionInfo{}, explicitProviderRequiredError()
+		return nil, "", taskpolicy.Provider{}, explicitProviderRequiredError()
 	}
 
 	if providerCRD == nil && r.config.Provider != "" {
 		p, err := r.LookupProvider(ctx, r.config.Provider, opts.Namespace)
 		if err != nil {
-			return nil, "", ProviderResolutionInfo{}, err
+			return nil, "", taskpolicy.Provider{}, err
 		}
 		providerCRD = p
 	}
@@ -119,7 +114,7 @@ func (r *ProviderResolver) resolveFromExplicit(ctx context.Context, opts Resolve
 		if err != nil {
 			fallback, fallbackErr := r.soleReadyProvider(ctx, opts.Namespace, "", opts.RequireExplicitProvider)
 			if fallbackErr != nil {
-				return nil, "", ProviderResolutionInfo{}, fallbackErr
+				return nil, "", taskpolicy.Provider{}, fallbackErr
 			}
 			p = fallback
 		}
@@ -135,25 +130,25 @@ func (r *ProviderResolver) resolveFromExplicit(ctx context.Context, opts Resolve
 	if model == "" {
 		model = r.config.Model
 	}
-	providerInfo := providerResolutionInfo(providerCRD)
+	providerInfo := taskpolicy.ProviderFor(providerCRD)
 	if err := authorizeProviderUse(opts, providerInfo, model); err != nil {
-		return nil, "", ProviderResolutionInfo{}, err
+		return nil, "", taskpolicy.Provider{}, err
 	}
 
 	providerConfig, err := r.ProviderConfig(ctx, providerCRD)
 	if err != nil {
-		return nil, "", ProviderResolutionInfo{}, err
+		return nil, "", taskpolicy.Provider{}, err
 	}
 
 	provider, resolvedModel, err := r.buildProvider(providerCRD, providerConfig, model)
 	if err != nil {
-		return nil, "", ProviderResolutionInfo{}, err
+		return nil, "", taskpolicy.Provider{}, err
 	}
 
 	return provider, resolvedModel, providerInfo, nil
 }
 
-func (r *ProviderResolver) resolveFromModelStr(ctx context.Context, opts ResolveOpts) (llm.Provider, string, ProviderResolutionInfo, error) {
+func (r *ProviderResolver) resolveFromModelStr(ctx context.Context, opts ResolveOpts) (llm.Provider, string, taskpolicy.Provider, error) {
 	var providerName, model string
 
 	if idx := strings.Index(opts.ModelStr, "/"); idx > 0 {
@@ -169,19 +164,19 @@ func (r *ProviderResolver) resolveFromModelStr(ctx context.Context, opts Resolve
 		p, err := r.LookupProvider(ctx, providerName, opts.Namespace)
 		if err != nil {
 			if apierrors.IsNotFound(err) {
-				if authErr := authorizeProviderReference(opts, ProviderResolutionInfo{Name: providerName, Namespace: opts.Namespace}); authErr != nil {
-					return nil, "", ProviderResolutionInfo{}, authErr
+				if authErr := authorizeProviderReference(opts, taskpolicy.Provider{Name: providerName, Namespace: opts.Namespace}); authErr != nil {
+					return nil, "", taskpolicy.Provider{}, authErr
 				}
 			}
-			return nil, "", ProviderResolutionInfo{}, err
+			return nil, "", taskpolicy.Provider{}, err
 		}
-		if err := authorizeProviderReference(opts, providerResolutionInfo(p)); err != nil {
-			return nil, "", ProviderResolutionInfo{}, err
+		if err := authorizeProviderReference(opts, taskpolicy.ProviderFor(p)); err != nil {
+			return nil, "", taskpolicy.Provider{}, err
 		}
 		providerCRD = p
 	}
 	if providerCRD == nil && opts.RequireExplicitProvider {
-		return nil, "", ProviderResolutionInfo{}, explicitProviderRequiredError()
+		return nil, "", taskpolicy.Provider{}, explicitProviderRequiredError()
 	}
 
 	if providerCRD == nil && r.config.Provider != "" {
@@ -200,7 +195,7 @@ func (r *ProviderResolver) resolveFromModelStr(ctx context.Context, opts Resolve
 	if providerCRD == nil {
 		fallback, err := r.soleReadyProvider(ctx, opts.Namespace, providerName, opts.RequireExplicitProvider)
 		if err != nil {
-			return nil, "", ProviderResolutionInfo{}, err
+			return nil, "", taskpolicy.Provider{}, err
 		}
 		providerCRD = fallback
 	}
@@ -212,34 +207,34 @@ func (r *ProviderResolver) resolveFromModelStr(ctx context.Context, opts Resolve
 		model = r.config.Model
 	}
 	if opts.RequireModel && model == "" {
-		return nil, "", ProviderResolutionInfo{}, fmt.Errorf("no model specified and no default model configured")
+		return nil, "", taskpolicy.Provider{}, fmt.Errorf("no model specified and no default model configured")
 	}
-	providerInfo := providerResolutionInfo(providerCRD)
+	providerInfo := taskpolicy.ProviderFor(providerCRD)
 	if err := authorizeProviderUse(opts, providerInfo, model); err != nil {
-		return nil, "", ProviderResolutionInfo{}, err
+		return nil, "", taskpolicy.Provider{}, err
 	}
 
 	providerConfig, err := r.ProviderConfig(ctx, providerCRD)
 	if err != nil {
-		return nil, "", ProviderResolutionInfo{}, err
+		return nil, "", taskpolicy.Provider{}, err
 	}
 
 	provider, resolvedModel, err := r.buildProvider(providerCRD, providerConfig, model)
 	if err != nil {
-		return nil, "", ProviderResolutionInfo{}, err
+		return nil, "", taskpolicy.Provider{}, err
 	}
 
 	return provider, resolvedModel, providerInfo, nil
 }
 
-func authorizeProviderReference(opts ResolveOpts, provider ProviderResolutionInfo) error {
+func authorizeProviderReference(opts ResolveOpts, provider taskpolicy.Provider) error {
 	if opts.AuthorizeProviderReference == nil {
 		return nil
 	}
 	return opts.AuthorizeProviderReference(provider)
 }
 
-func authorizeProviderUse(opts ResolveOpts, provider ProviderResolutionInfo, model string) error {
+func authorizeProviderUse(opts ResolveOpts, provider taskpolicy.Provider, model string) error {
 	if opts.AuthorizeProviderUse == nil {
 		return nil
 	}
@@ -248,17 +243,6 @@ func authorizeProviderUse(opts ResolveOpts, provider ProviderResolutionInfo, mod
 
 func explicitProviderRequiredError() error {
 	return fmt.Errorf("no provider selected and no default Provider is configured; pass an explicit provider")
-}
-
-func providerResolutionInfo(providerCRD *corev1alpha1.Provider) ProviderResolutionInfo {
-	if providerCRD == nil {
-		return ProviderResolutionInfo{}
-	}
-	return ProviderResolutionInfo{
-		Name:      providerCRD.Name,
-		Namespace: providerCRD.Namespace,
-		Type:      string(providerCRD.Spec.Type),
-	}
 }
 
 func (r *ProviderResolver) buildProvider(providerCRD *corev1alpha1.Provider, providerConfig llm.ProviderConfig, model string) (llm.Provider, string, error) {

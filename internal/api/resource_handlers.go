@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 )
 
 type CreateProviderRequest struct {
@@ -271,7 +272,7 @@ func (h *Handlers) ListProviders(c fiber.Ctx) error {
 					h.contextTokenAuthorization,
 					"listProviders",
 					namespace,
-					providerResolutionInfo(provider),
+					taskpolicy.ProviderFor(provider),
 					provider.Spec.DefaultModel,
 				)
 				if allowed {
@@ -317,7 +318,7 @@ func (h *Handlers) GetProvider(c fiber.Ctx) error {
 		h.contextTokenAuthorization,
 		"getProvider",
 		provider.Namespace,
-		providerResolutionInfo(provider),
+		taskpolicy.ProviderFor(provider),
 		provider.Spec.DefaultModel,
 	); err != nil {
 		return err

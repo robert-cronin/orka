@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	"github.com/orka-agents/orka/internal/tools"
 )
 
@@ -27,7 +28,7 @@ func TestCompatProxyToolContextOpenAIProfile(t *testing.T) {
 	generated := 0
 	ctx := newCompatProxyToolContext(compatProxyToolContextConfig{
 		Namespace:        compatToolContextNamespace,
-		Provider:         ProviderResolutionInfo{Name: "provider-a", Namespace: "provider-ns", Type: compatToolOpenAIProviderType},
+		Provider:         taskpolicy.Provider{Name: "provider-a", Namespace: "provider-ns", Type: compatToolOpenAIProviderType},
 		WatchNamespace:   "watch-ns",
 		GenerateTaskName: func() string { generated++; return compatToolContextGeneratedName },
 		Profile:          openAICompatProxyToolContextProfile,
@@ -54,7 +55,7 @@ func TestCompatProxyToolContextAnthropicProfilePreservesAuthorizerSurface(t *tes
 	t.Parallel()
 	ctx := newCompatProxyToolContext(compatProxyToolContextConfig{
 		Namespace:        compatToolContextNamespace,
-		Provider:         ProviderResolutionInfo{Name: "provider-a", Type: "anthropic"},
+		Provider:         taskpolicy.Provider{Name: "provider-a", Type: "anthropic"},
 		GenerateTaskName: func() string { return compatToolContextGeneratedName },
 		Profile:          anthropicCompatProxyToolContextProfile,
 	})

@@ -26,6 +26,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
+	"github.com/orka-agents/orka/internal/agentruntimepolicy"
 	"github.com/orka-agents/orka/internal/contexttoken"
 	"github.com/orka-agents/orka/internal/labels"
 	"github.com/orka-agents/orka/internal/publisher"
@@ -688,7 +689,7 @@ func (t *DelegateTaskTool) applyAgentRuntimeConfig(ctx context.Context, childTas
 	if dc.args.AllowBash != nil {
 		childTask.Spec.AgentRuntime.AllowBash = dc.args.AllowBash
 	}
-	if err := materializeRuntimeRefAllowedTools(ctx, toolPolicyReader(ctx, t.k8sClient), childTask, dc.targetAgent); err != nil {
+	if err := agentruntimepolicy.ResolveAndMaterializeRuntimeRefAllowedTools(ctx, toolPolicyReader(ctx, t.k8sClient), childTask, dc.targetAgent); err != nil {
 		return err
 	}
 	if dc.args.PriorTask != "" && dc.targetAgent.Spec.Runtime.RuntimeRef != nil &&

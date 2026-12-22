@@ -38,6 +38,7 @@ import (
 	"github.com/orka-agents/orka/internal/labels"
 	"github.com/orka-agents/orka/internal/llm"
 	"github.com/orka-agents/orka/internal/store"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	chattools "github.com/orka-agents/orka/internal/tools"
 	"github.com/orka-agents/orka/internal/tracing"
 	"github.com/orka-agents/orka/internal/tracing/genai"
@@ -339,10 +340,10 @@ func (ch *ChatHandler) HandleChat(c fiber.Ctx) error {
 		Model:        req.Model,
 		AgentRef:     req.AgentRef,
 		Namespace:    namespace,
-		AuthorizeProviderReference: func(provider ProviderResolutionInfo) error {
+		AuthorizeProviderReference: func(provider taskpolicy.Provider) error {
 			return authorizeContextTokenProviderReference(c, ch.contextTokenAuthorization, "chatProviderReference", namespace, provider)
 		},
-		AuthorizeProviderUse: func(provider ProviderResolutionInfo, model string) error {
+		AuthorizeProviderUse: func(provider taskpolicy.Provider, model string) error {
 			if err := authorizeContextTokenProviderUse(c, ch.contextTokenAuthorization, "chat", namespace, provider, model); err != nil {
 				return err
 			}
@@ -1566,7 +1567,7 @@ func (ch *ChatHandler) wrapWithRetryAndFallback(ctx context.Context, c fiber.Ctx
 
 	fallbacks := make([]llm.FallbackEntry, 0, len(agent.Spec.Model.Fallbacks))
 	for _, fb := range agent.Spec.Model.Fallbacks {
-		if err := authorizeContextTokenProviderReference(c, ch.contextTokenAuthorization, "chatFallbackProviderReference", namespace, ProviderResolutionInfo{Name: fb.ProviderRef, Namespace: namespace}); err != nil {
+		if err := authorizeContextTokenProviderReference(c, ch.contextTokenAuthorization, "chatFallbackProviderReference", namespace, taskpolicy.Provider{Name: fb.ProviderRef, Namespace: namespace}); err != nil {
 			return resultProvider, err
 		}
 		fbProviderCRD, err := ch.resolver.LookupProvider(ctx, fb.ProviderRef, namespace)
@@ -1574,7 +1575,7 @@ func (ch *ChatHandler) wrapWithRetryAndFallback(ctx context.Context, c fiber.Ctx
 			continue
 		}
 
-		fbProviderInfo := providerResolutionInfo(fbProviderCRD)
+		fbProviderInfo := taskpolicy.ProviderFor(fbProviderCRD)
 		fbModel := strings.TrimSpace(fb.Model)
 		if fbModel == "" {
 			fbModel = fbProviderCRD.Spec.DefaultModel

@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 )
 
 const providerUseVerb = "use"
@@ -137,7 +138,7 @@ func agentProviderKeys(agent *corev1alpha1.Agent) []string {
 	return keys
 }
 
-func authorizeChatProviderUse(c fiber.Ctx, clientset kubernetes.Interface, objectKind string, provider ProviderResolutionInfo) error {
+func authorizeChatProviderUse(c fiber.Ctx, clientset kubernetes.Interface, objectKind string, provider taskpolicy.Provider) error {
 	if !providerUseAuthorization.Load() {
 		return nil
 	}
