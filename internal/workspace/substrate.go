@@ -136,6 +136,13 @@ type substrateControlClient interface {
 	ListActors(ctx context.Context) ([]substrateActor, error)
 }
 
+type SubstrateSnapshotContentScope string
+
+const (
+	SubstrateSnapshotContentScopeData SubstrateSnapshotContentScope = "Data"
+	SubstrateSnapshotContentScopeFull SubstrateSnapshotContentScope = "Full"
+)
+
 type substrateActor struct {
 	Atespace           string
 	ActorUID           string
