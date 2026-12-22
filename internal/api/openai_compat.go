@@ -22,6 +22,7 @@ import (
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
 	"github.com/orka-agents/orka/internal/llm"
 	"github.com/orka-agents/orka/internal/store"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	"github.com/orka-agents/orka/internal/tools"
 )
 
@@ -895,7 +896,7 @@ func (h *OpenAICompatHandler) HandleListModels(c fiber.Ctx) error {
 
 	for _, p := range providerList.Items {
 		if p.Spec.DefaultModel != "" {
-			if !contextTokenAllowsListedProviderModel(c, h.contextTokenAuthorization, "openAIListModels", namespace, providerResolutionInfo(&p), p.Spec.DefaultModel) {
+			if !contextTokenAllowsListedProviderModel(c, h.contextTokenAuthorization, "openAIListModels", namespace, taskpolicy.ProviderFor(&p), p.Spec.DefaultModel) {
 				continue
 			}
 			modelID := fmt.Sprintf("%s/%s", p.Name, p.Spec.DefaultModel)
@@ -1077,14 +1078,14 @@ func writeStreamDone(w *bufio.Writer) error {
 	return w.Flush()
 }
 
-func (h *OpenAICompatHandler) resolveCompatProvider(c fiber.Ctx, ctx context.Context, modelStr, namespace string) (llm.Provider, string, ProviderResolutionInfo, error) {
+func (h *OpenAICompatHandler) resolveCompatProvider(c fiber.Ctx, ctx context.Context, modelStr, namespace string) (llm.Provider, string, taskpolicy.Provider, error) {
 	return h.resolver.ResolveWithInfo(ctx, ResolveOpts{
 		ModelStr:  modelStr,
 		Namespace: namespace,
-		AuthorizeProviderReference: func(provider ProviderResolutionInfo) error {
+		AuthorizeProviderReference: func(provider taskpolicy.Provider) error {
 			return authorizeContextTokenProviderReference(c, h.contextTokenAuthorization, "openAIChatCompletionsProviderReference", namespace, provider)
 		},
-		AuthorizeProviderUse: func(provider ProviderResolutionInfo, model string) error {
+		AuthorizeProviderUse: func(provider taskpolicy.Provider, model string) error {
 			if err := authorizeContextTokenProviderUse(c, h.contextTokenAuthorization, "openAIChatCompletions", namespace, provider, model); err != nil {
 				return err
 			}

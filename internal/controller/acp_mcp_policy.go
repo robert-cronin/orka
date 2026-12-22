@@ -97,15 +97,8 @@ func buildRuntimeSessionMCPConfigurationWithRegistry(
 	if task.Spec.AgentRuntime != nil {
 		disallowed = sortedUnique(task.Spec.AgentRuntime.DisallowedTools)
 	}
-	allowBash := true
-	if agent.Spec.Runtime != nil && agent.Spec.Runtime.DefaultAllowBash != nil {
-		allowBash = *agent.Spec.Runtime.DefaultAllowBash
-	}
-	if task.Spec.AgentRuntime != nil && task.Spec.AgentRuntime.AllowBash != nil {
-		allowBash = *task.Spec.AgentRuntime.AllowBash
-	}
-	allowed, disallowed, allowBash = normalizeACPRuntimeToolPolicy(
-		profile.ProviderKind, corev1alpha1.WorkspaceIntent(profile.WorkspaceIntent), allowed, disallowed, allowBash,
+	allowed, disallowed, allowBash := normalizeACPRuntimeToolPolicy(
+		profile.ProviderKind, corev1alpha1.WorkspaceIntent(profile.WorkspaceIntent), allowed, disallowed, effectiveACPAllowBash(task, agent),
 	)
 	approval := harnessv2.MCPApprovalPolicy{}
 	if agent.Spec.Coordination != nil {

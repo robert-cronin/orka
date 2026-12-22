@@ -15,6 +15,7 @@ import (
 	"github.com/orka-agents/orka/internal/acp"
 	"github.com/orka-agents/orka/internal/agentcontext"
 	harnessv2 "github.com/orka-agents/orka/internal/harness/v2"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 )
 
 type permanentACPAgentConfigurationError struct{ err error }
@@ -194,14 +195,14 @@ func validateACPAgentModelControls(runtimeCfg *corev1alpha1.AgentCLIRuntime, mod
 }
 
 func effectiveACPAllowBash(task *corev1alpha1.Task, agent *corev1alpha1.Agent) bool {
-	allowBash := true
-	if agent != nil && agent.Spec.Runtime != nil && agent.Spec.Runtime.DefaultAllowBash != nil {
-		allowBash = *agent.Spec.Runtime.DefaultAllowBash
+	return taskpolicy.RequestedAllowBash(agent, taskAgentRuntime(task))
+}
+
+func taskAgentRuntime(task *corev1alpha1.Task) *corev1alpha1.AgentRuntimeSpec {
+	if task == nil {
+		return nil
 	}
-	if task != nil && task.Spec.AgentRuntime != nil && task.Spec.AgentRuntime.AllowBash != nil {
-		allowBash = *task.Spec.AgentRuntime.AllowBash
-	}
-	return allowBash
+	return task.Spec.AgentRuntime
 }
 
 func effectiveACPReasoningEffort(agent *corev1alpha1.Agent) string {

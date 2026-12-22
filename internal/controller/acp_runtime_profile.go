@@ -17,6 +17,7 @@ import (
 	"github.com/orka-agents/orka/internal/acp"
 	harnessv2 "github.com/orka-agents/orka/internal/harness/v2"
 	"github.com/orka-agents/orka/internal/labels"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	"github.com/orka-agents/orka/internal/tools"
 )
 
@@ -329,18 +330,7 @@ func injectsACPCoordinationTools(task *corev1alpha1.Task, agent *corev1alpha1.Ag
 }
 
 func requestedACPAllowedTools(task *corev1alpha1.Task, agent *corev1alpha1.Agent) []string {
-	var values []string
-	if agent != nil && agent.Spec.Runtime != nil {
-		runtime := agent.Spec.Runtime
-		if runtime.Type == corev1alpha1.AgentRuntimeOpencode && runtime.DefaultAllowedTools == nil {
-			values = acp.OpenCodeDefaultAllowedTools()
-		} else if runtime.DefaultAllowedTools != nil {
-			values = append([]string{}, runtime.DefaultAllowedTools...)
-		}
-	}
-	if task != nil && task.Spec.AgentRuntime != nil && task.Spec.AgentRuntime.AllowedTools != nil {
-		values = append([]string{}, task.Spec.AgentRuntime.AllowedTools...)
-	}
+	values := taskpolicy.RequestedAllowedTools(agent, taskAgentRuntime(task))
 	if taskRequestsReadOnlyAgent(task) && taskUsesReadOnlyAgentToolPreset(task) &&
 		agent != nil && agent.Spec.Runtime != nil {
 		brokered := repositoryMonitorReadOnlyBrokeredTools(task)

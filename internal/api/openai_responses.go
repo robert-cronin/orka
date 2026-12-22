@@ -16,6 +16,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/orka-agents/orka/internal/llm"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	"github.com/orka-agents/orka/internal/tools"
 )
 
@@ -173,7 +174,7 @@ func (h *OpenAICompatHandler) HandleResponses(c fiber.Ctx) error {
 	return c.JSON(response)
 }
 
-func (h *OpenAICompatHandler) responsesToolContext(c fiber.Ctx, namespace string, info ProviderResolutionInfo) *tools.ToolContext {
+func (h *OpenAICompatHandler) responsesToolContext(c fiber.Ctx, namespace string, info taskpolicy.Provider) *tools.ToolContext {
 	user := GetUserInfo(c)
 	var token *ContextToken
 	if user != nil {

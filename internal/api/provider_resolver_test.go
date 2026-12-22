@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 )
 
 type providerReadTrackingClient struct {
@@ -172,7 +173,7 @@ func TestProviderResolverMasksMissingAndDisallowedExplicitNames(t *testing.T) {
 			_, _, err := resolver.Resolve(context.Background(), ResolveOpts{
 				ModelStr:  "hidden/gpt-4o",
 				Namespace: "default",
-				AuthorizeProviderReference: func(ProviderResolutionInfo) error {
+				AuthorizeProviderReference: func(taskpolicy.Provider) error {
 					return denied
 				},
 			})
@@ -185,7 +186,7 @@ func TestProviderResolverMasksMissingAndDisallowedExplicitNames(t *testing.T) {
 func TestProviderResolverAuthorizesReferenceWithProviderType(t *testing.T) {
 	t.Parallel()
 	denied := errors.New("provider reference denied")
-	byType := func(info ProviderResolutionInfo) error {
+	byType := func(info taskpolicy.Provider) error {
 		if info.Type == string(corev1alpha1.ProviderTypeOpenAI) {
 			return nil
 		}
@@ -229,7 +230,7 @@ func TestProviderResolverAuthorizesUseBeforeReadingCredential(t *testing.T) {
 	_, _, err := resolver.Resolve(context.Background(), ResolveOpts{
 		ModelStr:  "hidden/gpt-4o",
 		Namespace: "default",
-		AuthorizeProviderUse: func(ProviderResolutionInfo, string) error {
+		AuthorizeProviderUse: func(taskpolicy.Provider, string) error {
 			return denied
 		},
 	})

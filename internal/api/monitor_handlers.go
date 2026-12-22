@@ -19,6 +19,7 @@ import (
 	"github.com/orka-agents/orka/internal/metrics"
 	"github.com/orka-agents/orka/internal/security"
 	"github.com/orka-agents/orka/internal/store"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	"github.com/orka-agents/orka/internal/tools"
 	"github.com/orka-agents/orka/internal/workerenv"
 )
@@ -603,12 +604,12 @@ func contextTokenRepositoryMonitorFailures(token *ContextToken, monitor *corev1a
 			if agentNamespace == "" {
 				agentNamespace = monitor.Namespace
 			}
-			if agentMatches(ref.Name, agentNamespace, want) {
+			if taskpolicy.AgentMatches(ref.Name, agentNamespace, want) {
 				matched = true
 				continue
 			}
 			if !hasAllowed {
-				failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", namespacedNameString(agentNamespace, ref.Name), want))
+				failures = append(failures, fmt.Sprintf("agent %q does not match token context %q", taskpolicy.QualifiedName(agentNamespace, ref.Name), want))
 			}
 		}
 		if !matched {
@@ -621,8 +622,8 @@ func contextTokenRepositoryMonitorFailures(token *ContextToken, monitor *corev1a
 			if agentNamespace == "" {
 				agentNamespace = monitor.Namespace
 			}
-			if !agentAllowed(ref.Name, agentNamespace, allowed) {
-				failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", namespacedNameString(agentNamespace, ref.Name)))
+			if !taskpolicy.AgentAllowed(ref.Name, agentNamespace, allowed) {
+				failures = append(failures, fmt.Sprintf("agent %q is not allowed by token context", taskpolicy.QualifiedName(agentNamespace, ref.Name)))
 			}
 		}
 	}

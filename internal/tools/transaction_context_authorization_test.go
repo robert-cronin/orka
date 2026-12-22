@@ -920,7 +920,7 @@ func TestChildTransactionEffectiveAIToolsSkipsDisabledCoordinationInjection(t *t
 		Tools: []string{"list_pull_requests", "check_pr_review_marker"},
 	}
 
-	got := strings.Join(childTransactionEffectiveAITools(child, agent), ",")
+	got := strings.Join(aitools.Resolve(child, agent), ",")
 	for _, tool := range []string{"list_pull_requests", "check_pr_review_marker"} {
 		if !strings.Contains(got, tool) {
 			t.Fatalf("expected explicit tool %q in %q", tool, got)
@@ -944,7 +944,7 @@ func TestChildTransactionEffectiveAIToolsIncludesPRReviewCoordinationTools(t *te
 	child := childTaskForResearcherAgent()
 	child.Spec.Type = corev1alpha1.TaskTypeAI
 
-	got := strings.Join(childTransactionEffectiveAITools(child, agent), ",")
+	got := strings.Join(aitools.Resolve(child, agent), ",")
 	for _, tool := range []string{"list_pull_requests", "check_pr_review_marker"} {
 		if !strings.Contains(got, tool) {
 			t.Fatalf("expected PR review coordination tool %q in %q", tool, got)
@@ -960,7 +960,7 @@ func TestChildTransactionEffectiveAIToolsMatchesSharedResolver(t *testing.T) {
 	child.Spec.AI = &corev1alpha1.AISpec{Tools: []string{"task_tool"}}
 
 	want := aitools.Resolve(child, agent)
-	got := childTransactionEffectiveAITools(child, agent)
+	got := aitools.Resolve(child, agent)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("child authorization tools = %#v, shared resolver = %#v", got, want)
 	}
@@ -970,7 +970,7 @@ func TestValidateChildTaskAgainstParentTransactionRejectsOmittedAutonomousApprov
 	agent := researcherAgent()
 	agent.Spec.Coordination = &corev1alpha1.CoordinationConfig{Enabled: true, Autonomous: true}
 	child := childTaskForResearcherAgent()
-	parent := parentTaskWithAllowedTools(t, childTransactionEffectiveAITools(child, agent), "request_approval")
+	parent := parentTaskWithAllowedTools(t, aitools.Resolve(child, agent), "request_approval")
 
 	err := validateChildTaskAgainstParentTransaction(context.Background(), newFakeClient(agent), parent, child, testResearcherAgentName)
 	if err == nil || !strings.Contains(err.Error(), `tool "request_approval"`) {
@@ -982,7 +982,7 @@ func TestValidateChildTaskAgainstParentTransactionAllowsAutonomousApprovalTool(t
 	agent := researcherAgent()
 	agent.Spec.Coordination = &corev1alpha1.CoordinationConfig{Enabled: true, Autonomous: true}
 	child := childTaskForResearcherAgent()
-	parent := parentTaskWithAllowedTools(t, childTransactionEffectiveAITools(child, agent))
+	parent := parentTaskWithAllowedTools(t, aitools.Resolve(child, agent))
 
 	if err := validateChildTaskAgainstParentTransaction(context.Background(), newFakeClient(agent), parent, child, testResearcherAgentName); err != nil {
 		t.Fatalf("validateChildTaskAgainstParentTransaction() error = %v", err)
@@ -993,7 +993,7 @@ func TestValidateChildTaskAgainstParentTransactionRejectsOmittedChildMessagingTo
 	agent := researcherAgent()
 	child := childTaskForResearcherAgent()
 	child.Labels = map[string]string{labels.LabelParentTask: "parent-task"}
-	parent := parentTaskWithAllowedTools(t, childTransactionEffectiveAITools(child, agent), "send_message", "check_messages")
+	parent := parentTaskWithAllowedTools(t, aitools.Resolve(child, agent), "send_message", "check_messages")
 
 	err := validateChildTaskAgainstParentTransaction(context.Background(), newFakeClient(agent), parent, child, testResearcherAgentName)
 	if err == nil || (!strings.Contains(err.Error(), `tool "send_message"`) && !strings.Contains(err.Error(), `tool "check_messages"`)) {
@@ -1005,7 +1005,7 @@ func TestValidateChildTaskAgainstParentTransactionAllowsChildMessagingTools(t *t
 	agent := researcherAgent()
 	child := childTaskForResearcherAgent()
 	child.Labels = map[string]string{labels.LabelParentTask: "parent-task"}
-	parent := parentTaskWithAllowedTools(t, childTransactionEffectiveAITools(child, agent))
+	parent := parentTaskWithAllowedTools(t, aitools.Resolve(child, agent))
 
 	if err := validateChildTaskAgainstParentTransaction(context.Background(), newFakeClient(agent), parent, child, testResearcherAgentName); err != nil {
 		t.Fatalf("validateChildTaskAgainstParentTransaction() error = %v", err)
@@ -1046,10 +1046,10 @@ func TestChildTransactionEffectiveAIToolsSkipsRuntimeRefChildMessagingInjection(
 	child.Spec.Type = corev1alpha1.TaskTypeAgent
 	child.Labels = map[string]string{labels.LabelParentTask: "parent"}
 
-	got := childTransactionEffectiveAITools(child, agent)
+	got := aitools.Resolve(child, agent)
 	for _, tool := range append(aitools.CoordinationToolNames(), aitools.MemoryToolNames()...) {
 		if slices.Contains(got, tool) {
-			t.Fatalf("childTransactionEffectiveAITools() = %#v, unexpectedly injected coordination tool %q for runtimeRef Agent", got, tool)
+			t.Fatalf("aitools.Resolve() = %#v, unexpectedly injected coordination tool %q for runtimeRef Agent", got, tool)
 		}
 	}
 }
@@ -1072,7 +1072,7 @@ func TestChildTransactionEffectiveRuntimePolicyNormalizesOpenCode(t *testing.T) 
 		Type: corev1alpha1.AgentRuntimeOpencode,
 	}}}
 	child := &corev1alpha1.Task{}
-	tools, bash := childTransactionEffectiveRuntimePolicy(child, agent)
+	tools, bash := childTransactionRuntimeTools(child, agent)
 	if want := []string{"glob", "read"}; !slices.Equal(tools, want) {
 		t.Fatalf("read-intent tools = %#v, want %#v", tools, want)
 	}
@@ -1083,7 +1083,7 @@ func TestChildTransactionEffectiveRuntimePolicyNormalizesOpenCode(t *testing.T) 
 	agent.Spec.Runtime.DefaultAllowedTools = []string{"Edit"}
 	agent.Spec.Runtime.DefaultAllowBash = &allowBash
 	child.Spec.Workspace = &corev1alpha1.WorkspaceConfig{Intent: corev1alpha1.WorkspaceIntentWrite}
-	tools, bash = childTransactionEffectiveRuntimePolicy(child, agent)
+	tools, bash = childTransactionRuntimeTools(child, agent)
 	if want := []string{"apply_patch", "edit", "write"}; !slices.Equal(tools, want) {
 		t.Fatalf("write-intent tools = %#v, want %#v", tools, want)
 	}
@@ -1092,21 +1092,21 @@ func TestChildTransactionEffectiveRuntimePolicyNormalizesOpenCode(t *testing.T) 
 	}
 
 	child.Spec.AgentRuntime = &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"write"}, AllowBash: &allowBash}
-	tools, _ = childTransactionEffectiveRuntimePolicy(child, agent)
+	tools, _ = childTransactionRuntimeTools(child, agent)
 	if tools == nil || len(tools) != 0 {
 		t.Fatalf("disallowed mutation alias tools = %#v, want non-nil empty", tools)
 	}
 
 	agent.Spec.Runtime.DefaultAllowedTools = []string{}
 	child.Spec.AgentRuntime = nil
-	tools, _ = childTransactionEffectiveRuntimePolicy(child, agent)
+	tools, _ = childTransactionRuntimeTools(child, agent)
 	if tools == nil || len(tools) != 0 {
 		t.Fatalf("explicit empty tools = %#v, want non-nil empty", tools)
 	}
 
 	agent.Spec.Runtime.DefaultAllowedTools = nil
 	child.Spec.AgentRuntime = &corev1alpha1.AgentRuntimeSpec{AllowedTools: []string{}}
-	tools, _ = childTransactionEffectiveRuntimePolicy(child, agent)
+	tools, _ = childTransactionRuntimeTools(child, agent)
 	if tools == nil || len(tools) != 0 {
 		t.Fatalf("explicit empty task override = %#v, want non-nil empty", tools)
 	}
@@ -1124,7 +1124,7 @@ func TestChildTransactionEffectiveRuntimePolicyNormalizesBuiltInNarrowing(t *tes
 			agent := &corev1alpha1.Agent{Spec: corev1alpha1.AgentSpec{Runtime: &corev1alpha1.AgentCLIRuntime{Type: runtimeType}}}
 
 			t.Run("unrestricted remains nil", func(t *testing.T) {
-				tools, bash := childTransactionEffectiveRuntimePolicy(&corev1alpha1.Task{}, agent)
+				tools, bash := childTransactionRuntimeTools(&corev1alpha1.Task{}, agent)
 				if tools != nil || !bash {
 					t.Fatalf("unrestricted policy = %#v allowBash=%v, want nil allowBash=true", tools, bash)
 				}
@@ -1135,7 +1135,7 @@ func TestChildTransactionEffectiveRuntimePolicyNormalizesBuiltInNarrowing(t *tes
 					Type:         corev1alpha1.TaskTypeAgent,
 					AgentRuntime: &corev1alpha1.AgentRuntimeSpec{AllowedTools: []string{}, AllowBash: &allowBash},
 				}}
-				tools, bash := childTransactionEffectiveRuntimePolicy(child, agent)
+				tools, bash := childTransactionRuntimeTools(child, agent)
 				if tools == nil || len(tools) != 0 || bash {
 					t.Fatalf("explicit deny-all policy = %#v allowBash=%v, want non-nil empty allowBash=false", tools, bash)
 				}
@@ -1149,7 +1149,7 @@ func TestChildTransactionEffectiveRuntimePolicyNormalizesBuiltInNarrowing(t *tes
 			t.Run("explicit allowlist without bash closes effective bash", func(t *testing.T) {
 				explicitAgent := agent.DeepCopy()
 				explicitAgent.Spec.Runtime.DefaultAllowedTools = []string{"Read"}
-				tools, bash := childTransactionEffectiveRuntimePolicy(&corev1alpha1.Task{}, explicitAgent)
+				tools, bash := childTransactionRuntimeTools(&corev1alpha1.Task{}, explicitAgent)
 				if !slices.Equal(tools, []string{"Read"}) || bash {
 					t.Fatalf("explicit read-only policy = %#v allowBash=%v, want Read with allowBash=false", tools, bash)
 				}
@@ -1160,7 +1160,7 @@ func TestChildTransactionEffectiveRuntimePolicyNormalizesBuiltInNarrowing(t *tes
 					Type:         corev1alpha1.TaskTypeAgent,
 					AgentRuntime: &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"Write"}},
 				}}
-				tools, bash := childTransactionEffectiveRuntimePolicy(child, agent)
+				tools, bash := childTransactionRuntimeTools(child, agent)
 				want := []string{"Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch"}
 				if !slices.Equal(tools, want) || !bash {
 					t.Fatalf("deny-only policy = %#v allowBash=%v, want %#v allowBash=true", tools, bash, want)
@@ -1179,7 +1179,7 @@ func TestChildTransactionEffectiveRuntimePolicyNormalizesBuiltInNarrowing(t *tes
 					Type:         corev1alpha1.TaskTypeAgent,
 					AgentRuntime: &corev1alpha1.AgentRuntimeSpec{AllowBash: &allowBash},
 				}}
-				tools, bash := childTransactionEffectiveRuntimePolicy(child, agent)
+				tools, bash := childTransactionRuntimeTools(child, agent)
 				want := []string{"Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"}
 				if !slices.Equal(tools, want) || bash {
 					t.Fatalf("bash-disabled policy = %#v allowBash=%v, want %#v allowBash=false", tools, bash, want)
@@ -1198,7 +1198,7 @@ func TestChildTransactionEffectiveRuntimePolicyNormalizesBuiltInNarrowing(t *tes
 					Type:         corev1alpha1.TaskTypeAgent,
 					AgentRuntime: &corev1alpha1.AgentRuntimeSpec{DisallowedTools: []string{"bAsH"}},
 				}}
-				tools, bash := childTransactionEffectiveRuntimePolicy(child, agent)
+				tools, bash := childTransactionRuntimeTools(child, agent)
 				want := []string{"Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"}
 				if !slices.Equal(tools, want) || bash {
 					t.Fatalf("bash-denied policy = %#v allowBash=%v, want %#v allowBash=false", tools, bash, want)

@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
+	"github.com/orka-agents/orka/internal/agentruntimepolicy"
 	"github.com/orka-agents/orka/internal/publisher"
 	publisherservice "github.com/orka-agents/orka/internal/publisher/service"
 	"github.com/orka-agents/orka/internal/security"
@@ -206,7 +207,7 @@ func (t *CreateAgentTaskTool) Execute(ctx context.Context, args json.RawMessage)
 	}
 
 	task.Spec.AgentRuntime = agentRuntime
-	if err := materializeRuntimeRefAllowedTools(ctx, policyReader, task, agent); err != nil {
+	if err := agentruntimepolicy.ResolveAndMaterializeRuntimeRefAllowedTools(ctx, policyReader, task, agent); err != nil {
 		result, _ := ChatToolErrorResult(internalErrorType, err.Error(), "")
 		return result, nil
 	}

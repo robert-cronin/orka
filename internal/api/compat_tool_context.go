@@ -16,6 +16,7 @@ import (
 	corev1alpha1 "github.com/orka-agents/orka/api/v1alpha1"
 	"github.com/orka-agents/orka/internal/connectors"
 	"github.com/orka-agents/orka/internal/store"
+	"github.com/orka-agents/orka/internal/taskpolicy"
 	"github.com/orka-agents/orka/internal/tools"
 )
 
@@ -53,7 +54,7 @@ type compatProxyToolContextConfig struct {
 	AuthorizationReader       client.Reader
 	KubeClient                kubernetes.Interface
 	Namespace                 string
-	Provider                  ProviderResolutionInfo
+	Provider                  taskpolicy.Provider
 	WatchNamespace            string
 	EnforceNamespaceIsolation bool
 	ResultStore               store.ResultStore
